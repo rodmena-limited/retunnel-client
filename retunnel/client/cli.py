@@ -199,7 +199,10 @@ def cli(
     "--token",
     metavar="TOKEN",
     envvar="RETUNNEL_AUTH_TOKEN",
-    help="Authentication token (or set RETUNNEL_AUTH_TOKEN)",
+    help=(
+        "Authentication token. Prefer RETUNNEL_AUTH_TOKEN or the saved "
+        "config: other users on this machine can read --token in ps"
+    ),
 )
 @click.option(
     "--insecure",
@@ -286,7 +289,10 @@ def http(
     "--token",
     metavar="TOKEN",
     envvar="RETUNNEL_AUTH_TOKEN",
-    help="Authentication token (or set RETUNNEL_AUTH_TOKEN)",
+    help=(
+        "Authentication token. Prefer RETUNNEL_AUTH_TOKEN or the saved "
+        "config: other users on this machine can read --token in ps"
+    ),
 )
 @click.option(
     "--insecure",

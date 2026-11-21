@@ -55,6 +55,7 @@ from .refusals import (
     TransientRefusal,
     refusal,
     schedule,
+    superseded,
 )
 from .streams import Sender, StreamState
 from .tcp_stream import handle_tcp_stream
@@ -234,7 +235,14 @@ class ReTunnelClient:
                     delay, attempts = 1.0, 0
                     self._ready.set()
                     self._wakeup.set()
-                    await self._message_loop()
+                    try:
+                        await self._message_loop()
+                    except websockets.exceptions.ConnectionClosed as e:
+                        urls = [t.url for t in self._tunnels.values()]
+                        terminal = superseded(e, urls)
+                        if terminal is None:
+                            raise
+                        raise terminal from e
                     logger.warning("Control connection closed by server")
                 except TerminalError as e:
                     logger.error("Giving up: %s", e)

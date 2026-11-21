@@ -1,7 +1,17 @@
 # Changelog
 
-## Unreleased
+## 3.3.3 (2026-11-21)
 
+- **A second session on the same account no longer fights the first one.**
+  When two `retunnel` processes on one account ask for the same subdomain,
+  the server now closes the older control connection with WebSocket code
+  4409. 3.3.3 stops with exit code 69 and names the URL it lost. Earlier
+  versions reconnected, took the name back and were closed again, every second
+  or two, for as long as both ran.
+- `--token` help now says that other users on the machine can read it in
+  `ps`, and points to `RETUNNEL_AUTH_TOKEN` and the saved config instead.
+- The README links https://retunnel.com for documentation. The unused
+  `VERSION` file (it still said 3.1.2) is gone.
 - Removed an unused fallback for websockets versions older than 14 (the
   supported range is 14-16). No behaviour change. Tests now pin the refusal
   message shown to users, the backoff doubling and the jitter range (found by

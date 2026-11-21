@@ -46,6 +46,23 @@ TRANSIENT_CODES = frozenset(
 )
 
 
+SUPERSEDED_CLOSE_CODE = 4409
+
+
+def superseded(exc: BaseException, urls: list[str]) -> TerminalError | None:
+    rcvd = getattr(exc, "rcvd", None)
+    if rcvd is None or getattr(rcvd, "code", None) != SUPERSEDED_CLOSE_CODE:
+        return None
+    names = ", ".join(urls) or "this tunnel"
+    return TerminalError(
+        "SUPERSEDED",
+        f"another retunnel session on this account took over {names}. "
+        "Stop the other session, or start this one with a different "
+        "--subdomain",
+        69,
+    )
+
+
 class TransientRefusal(TunnelError):
     """The server refused for now and said so; never counts toward a budget."""
 

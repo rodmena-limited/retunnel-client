@@ -221,6 +221,6 @@ ReTunnel uses these excellent open source libraries:
 
 ## Support
 
-- Documentation: https://docs.retunnel.com
+- Documentation: https://retunnel.com
 - Issues: https://github.com/retunnel/retunnel-client/issues
 - Email: support@retunnel.com
