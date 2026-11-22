@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retunnel"
-version = "3.3.3"
+version = "3.4.0"
 description = "ReTunnel - Securely expose local servers to the internet"
 authors = [{name = "ReTunnel Team", email = "support@retunnel.com"}]
 license = "MIT"
@@ -61,7 +61,7 @@ dev = [
 ]
 
 [project.scripts]
-retunnel = "retunnel.client.cli:cli"
+retunnel = "retunnel.client.cli:main"
 
 [tool.pytest.ini_options]
 minversion = "7.0"

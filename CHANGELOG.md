@@ -1,5 +1,25 @@
 # Changelog
 
+## 3.4.0 (2026-11-22)
+
+- **`retunnel account email <address>`, `retunnel account verify <code>` and
+  `retunnel account show`.** Accounts created by the CLI have no e-mail
+  address. These commands send a 10-character code to an address you give
+  and record the address on the account once you enter the code. When the
+  server starts requiring it, a verified address is needed to claim a new
+  custom hostname. Hostnames you already hold are not affected.
+- **`--token` no longer stays in the process list.** On Linux and macOS the
+  client restarts itself at launch with the token moved into
+  `RETUNNEL_AUTH_TOKEN`. After that restart, which takes a fraction of a
+  second, `ps` shows the command without the token. A wrapper that started the client (sudo, `uv run`,
+  `docker exec`) still shows the token in its own command line. On Windows,
+  or when run as `python -m`, the client prints a warning instead.
+- A session that took a name over from another session of the same account
+  keeps it while it stays connected, as long as the claims against it come
+  less than 120 s apart. The server answers each of them with `NAME_BUSY`.
+  The client retries as it does for other refusals and stops with exit code
+  75 when its retries run out.
+
 ## 3.3.3 (2026-11-21)
 
 - **A second session on the same account no longer fights the first one.**

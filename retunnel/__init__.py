@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-__version__ = "3.3.3"
+__version__ = "3.4.0"
 
 from .client.client import ReTunnelClient, TunnelConfig
 

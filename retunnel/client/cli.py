@@ -19,6 +19,7 @@ import yaml
 
 from .. import __version__
 from ..core.config import AuthConfig, ClientConfig
+from .account_cli import account as account_group
 from .cli_group import RelocatingGroup
 from .client import TunnelConfig
 from .hostname import InvalidHostname, normalize_hostname
@@ -31,6 +32,7 @@ from .runner import (
     echo_stdout,
     run_tunnels,
 )
+from .token_argv import TOKEN_HELP, reexec_without_token
 from .token_cli import token as token_group
 
 if TYPE_CHECKING:
@@ -199,10 +201,7 @@ def cli(
     "--token",
     metavar="TOKEN",
     envvar="RETUNNEL_AUTH_TOKEN",
-    help=(
-        "Authentication token. Prefer RETUNNEL_AUTH_TOKEN or the saved "
-        "config: other users on this machine can read --token in ps"
-    ),
+    help=TOKEN_HELP,
 )
 @click.option(
     "--insecure",
@@ -289,10 +288,7 @@ def http(
     "--token",
     metavar="TOKEN",
     envvar="RETUNNEL_AUTH_TOKEN",
-    help=(
-        "Authentication token. Prefer RETUNNEL_AUTH_TOKEN or the saved "
-        "config: other users on this machine can read --token in ps"
-    ),
+    help=TOKEN_HELP,
 )
 @click.option(
     "--insecure",
@@ -522,6 +518,7 @@ def credits() -> None:
 def main() -> None:
     """Entry point for the CLI."""
     try:
+        reexec_without_token(cli)
         cli()
     except KeyboardInterrupt:
         echo_stderr("\nInterrupted")
@@ -533,6 +530,7 @@ def main() -> None:
 # `retunnel hostname ...` would not exist when invoked as a module.
 cli.add_command(hostname_group)
 cli.add_command(token_group)
+cli.add_command(account_group)
 
 
 if __name__ == "__main__":

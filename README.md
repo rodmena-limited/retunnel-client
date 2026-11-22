@@ -165,6 +165,9 @@ retunnel http 8080 --log-level DEBUG
 - `retunnel tcp PORT` - Create TCP tunnel
 - `retunnel start CONFIG` - Start tunnels from config file
 - `retunnel authtoken TOKEN` - Save authentication token
+- `retunnel account email ADDRESS` - Send a verification code to ADDRESS
+- `retunnel account verify CODE` - Record the address once you have the code
+- `retunnel account show` - Show the account id and whether its address is verified
 - `retunnel config` - Manage configuration
 - `retunnel version` - Show version
 - `retunnel credits` - Show open source credits
