@@ -26,6 +26,7 @@ class MessageType(str):
     STREAM_DATA = "StreamData"
     STREAM_CLOSE = "StreamClose"
     STREAM_RESET = "StreamReset"
+    STREAM_WINDOW = "StreamWindow"
     HEARTBEAT = "Heartbeat"
     HEARTBEAT_ACK = "HeartbeatAck"
     ERROR = "Error"
@@ -48,7 +49,9 @@ class MessageType(str):
 # never heard of the field keeps working unchanged -- every v2 addition is an
 # OPTIONAL field on an EXISTING message type, never a new type, because a v1
 # deserializer raises on an unknown Type but silently drops unknown fields.
-PROTOCOL_VERSION = 2
+#
+# v3 (issuedb #124) adds StreamWindow, sent only when both sides negotiated 3.
+PROTOCOL_VERSION = 3
 
 MAX_CHUNK_SIZE = 64 * 1024
 MAX_STREAMS_PER_CLIENT = 256
@@ -197,6 +200,17 @@ class StreamReset:
 
 
 @dataclass
+class StreamWindow:
+    """v3: the peer may send `credit` more bytes on this stream."""
+
+    stream_id: int
+    credit: int
+    Type: str = field(
+        default=MessageType.STREAM_WINDOW, init=False, repr=False
+    )
+
+
+@dataclass
 class Heartbeat:
     Type: str = field(default=MessageType.HEARTBEAT, init=False, repr=False)
 
@@ -226,6 +240,7 @@ Message: TypeAlias = Union[
     StreamData,
     StreamClose,
     StreamReset,
+    StreamWindow,
     Heartbeat,
     HeartbeatAck,
     Error,
@@ -239,6 +254,7 @@ MESSAGE_TYPES: dict[str, type] = {
     MessageType.STREAM_DATA: StreamData,
     MessageType.STREAM_CLOSE: StreamClose,
     MessageType.STREAM_RESET: StreamReset,
+    MessageType.STREAM_WINDOW: StreamWindow,
     MessageType.HEARTBEAT: Heartbeat,
     MessageType.HEARTBEAT_ACK: HeartbeatAck,
     MessageType.ERROR: Error,

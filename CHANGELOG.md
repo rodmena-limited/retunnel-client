@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.5.0 (2026-12-23)
+
+- **A slow or stalled visitor no longer holds up the others.** Earlier
+  versions stopped serving the whole tunnel when one caller stopped reading
+  a large response. The client and server now track how much each request has
+  read and pause only that one (protocol v3). It needs protocol v3 on
+  the server too. With an older server the client behaves as 3.4.0 did.
+- **Busy tunnels start reliably.** A request that arrived while the client was
+  still registering its tunnels made the start fail, and a client with several
+  busy names could give up with exit code 75.
+- **WebSocket bursts are delivered.** A visitor who sent about 1,000 messages
+  faster than the local app read them was disconnected. The client now makes
+  the sender wait.
+- **WebSocket connections to your app are closed when the visitor leaves.** An
+  app that sends without ever reading its socket kept a connection open for
+  each such visitor until the client stopped. The client now waits 5 seconds
+  for the app to answer the close and then drops the connection.
+- **Much faster transfers.** Traffic between client and server is no longer
+  compressed. On our test machine a download that is already compressed went
+  from 11 MiB/s to over 500 MiB/s. Uncompressed text now uses more bandwidth on the
+  uplink, so serve large text files with gzip from your own app if that
+  matters.
+- **Faster recovery after a server restart.** When the server cannot be
+  reached, the client waits at most 5 seconds between attempts for the first
+  10 minutes. It used to back off to 60 seconds. If the server's proxy
+  answers 502, 503 or 504, the limit is still 10 seconds.
+- A response header of up to 32 KB from the local app is relayed. One over
+  8 KB used to give the visitor a 502.
+- `retunnel hostname verify` says that the certificate is issued
+  automatically. It used to tell you to wait for an operator.
+- Requires aiohttp 3.14.4 and msgpack 1.2.3 on Python 3.10 and newer, because
+  earlier versions have known vulnerabilities. No fixed aiohttp exists for
+  Python 3.9, so use a newer Python if you can.
+
 ## 3.4.0 (2026-11-22)
 
 - **`retunnel account email <address>`, `retunnel account verify <code>` and

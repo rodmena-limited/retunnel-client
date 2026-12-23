@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import msgpack
 
+from retunnel.msg.flow import StreamClosedError
 from retunnel.msg.messages import StreamClose, StreamData, StreamOpen
 
 from .streams import (
@@ -174,6 +175,8 @@ async def handle_http_stream(
         else:
             await sender.close()
             return
+    except StreamClosedError:
+        logger.debug("stream %d: the caller left", msg.stream_id)
     except Exception as e:
         logger.error(
             "stream %d: relaying response failed: %s", msg.stream_id, e

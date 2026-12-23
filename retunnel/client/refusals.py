@@ -12,12 +12,18 @@ Three kinds:
 
 from __future__ import annotations
 
+import asyncio
+import ssl
+
 from retunnel.core.exceptions import TerminalError, TunnelError
 from retunnel.msg.messages import Error
 
 EXIT_TEMPFAIL = 75
 MAX_BACKOFF = 60.0
 FAST_BACKOFF = 10.0
+NETWORK_BACKOFF = 5.0
+NETWORK_FAST_FOR = 600.0
+SERVICE_RESTART = 1012
 BACKEND_DOWN_STATUSES = frozenset({502, 503, 504})
 RETRY_BUDGET = 6
 
@@ -91,10 +97,27 @@ def backend_restarting(exc: BaseException | None) -> bool:
     return getattr(response, "status_code", None) in BACKEND_DOWN_STATUSES
 
 
+def server_unreachable(exc: BaseException | None) -> bool:
+    """The server host is restarting or cannot be reached (#124)."""
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(exc, (OSError, TimeoutError, asyncio.TimeoutError)):
+        return True
+    rcvd = getattr(exc, "rcvd", None)
+    return getattr(rcvd, "code", None) == SERVICE_RESTART
+
+
 def schedule(
-    delay: float, exc: BaseException | None, unit_random: float
+    delay: float,
+    exc: BaseException | None,
+    unit_random: float,
+    down_for: float = 0.0,
 ) -> tuple[float, float]:
-    cap = FAST_BACKOFF if backend_restarting(exc) else MAX_BACKOFF
+    cap = MAX_BACKOFF
+    if backend_restarting(exc):
+        cap = FAST_BACKOFF
+    elif server_unreachable(exc) and down_for < NETWORK_FAST_FOR:
+        cap = NETWORK_BACKOFF
     delay = min(delay, cap)
     return jittered(delay, unit_random, cap), next_delay(delay, cap)
 
@@ -113,4 +136,5 @@ __all__ = [
     "next_delay",
     "refusal",
     "schedule",
+    "server_unreachable",
 ]

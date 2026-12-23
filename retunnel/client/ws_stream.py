@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 import msgpack
 
+from retunnel.msg.flow import StreamClosedError
 from retunnel.msg.messages import StreamOpen
 
 from .streams import Sender, StreamState, basic_auth_ok, open_headers
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
     from retunnel.local_proxy import LocalProxy
 
 logger = logging.getLogger(__name__)
+
+SERVER_CLOSE_WAIT = 10.0
+LOCAL_CLOSE_WAIT = 5.0
 
 
 def _subprotocols(headers: list[tuple[str, str]]) -> list[str]:
@@ -75,6 +79,20 @@ async def _pump_server_to_local(
             await ws.send_str(data.decode("utf-8"))
         else:
             await ws.send_bytes(data)
+
+
+async def _close_local(
+    ws: aiohttp.ClientWebSocketResponse, code: int, reason: str
+) -> None:
+    """Close the local socket within LOCAL_CLOSE_WAIT in total. aiohttp's own
+    limit restarts with each message, so an app that only sends would never
+    be let go (#124)."""
+    try:
+        await asyncio.wait_for(
+            ws.close(code=code, message=reason.encode()), LOCAL_CLOSE_WAIT
+        )
+    except asyncio.TimeoutError:
+        logger.debug("the local app did not answer the close; dropped it")
 
 
 async def handle_ws_stream(
@@ -142,6 +160,12 @@ async def handle_ws_stream(
             server_close = t_server.result()
         if t_local in done:
             local_close = t_local.result()
+    except StreamClosedError:
+        try:
+            server_close = await asyncio.wait_for(t_server, SERVER_CLOSE_WAIT)
+        except Exception as e:
+            logger.debug("stream %d: local side ended: %r", msg.stream_id, e)
+            server_close = (1001, None)
     except Exception as e:
         logger.error("stream %d: websocket relay failed: %s", msg.stream_id, e)
         try:
@@ -158,9 +182,9 @@ async def handle_ws_stream(
         await asyncio.gather(t_local, t_server, return_exceptions=True)
         if server_close is not None:
             code, reason = server_close
-            await ws.close(code=code or 1000, message=(reason or "").encode())
+            await _close_local(ws, code or 1000, reason or "")
         else:
-            await ws.close()
+            await _close_local(ws, 1000, "")
 
     if server_close is None:
         # The local app closed first: tell the public side with its code.

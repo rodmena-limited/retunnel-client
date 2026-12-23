@@ -16,9 +16,7 @@ import asyncio
 import logging
 import random
 import ssl
-from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urlsplit
 
 import websockets
 from websockets.protocol import State
@@ -29,6 +27,7 @@ from retunnel.core.exceptions import (
     TunnelError,
 )
 from retunnel.local_proxy import LocalProxy
+from retunnel.msg.flow import StreamClosedError
 from retunnel.msg.messages import (
     MAX_FRAME_SIZE,
     PROTOCOL_VERSION,
@@ -41,14 +40,22 @@ from retunnel.msg.messages import (
     StreamData,
     StreamOpen,
     StreamReset,
-    TunnelCreate,
+    StreamWindow,
     TunnelCreated,
     deserialize,
     negotiate_version,
     serialize,
 )
 
+from .handshake import (
+    STREAM_MESSAGES,
+    StreamMessage,
+    assert_hostname_honoured,
+    create_request,
+    next_reply,
+)
 from .http_stream import handle_http_stream
+from .models import Tunnel, TunnelConfig
 from .refusals import (
     EXIT_TEMPFAIL,
     RETRY_BUDGET,
@@ -72,31 +79,6 @@ CLOSE_TIMEOUT = 2.0
 # interval + timeout = worst-case detection latency (40s at these values).
 KEEPALIVE_PING_INTERVAL = 20.0
 KEEPALIVE_PING_TIMEOUT = 20.0
-
-
-@dataclass
-class TunnelConfig:
-    protocol: str
-    local_port: int
-    name: str | None = None
-    auth: str | None = None
-    remote_port: int | None = None
-    subdomain: str | None = None
-    spa: bool = False
-    path: str | None = None
-    hostname: str | None = None
-    inspect: bool = True
-
-
-@dataclass
-class Tunnel:
-    id: str
-    url: str
-    protocol: str
-    config: TunnelConfig
-    tunnel_id: str = ""
-    subdomain: str | None = None
-    path: str | None = None
 
 
 class ReTunnelClient:
@@ -123,6 +105,7 @@ class ReTunnelClient:
         self._wakeup = asyncio.Event()
         self._failed: TerminalError | None = None
         self._streams: dict[int, StreamState] = {}
+        self._early: list[StreamMessage] = []
         self._locals: dict[int, LocalProxy] = {}
         self._bg: set[asyncio.Task[None]] = set()
 
@@ -227,12 +210,14 @@ class ReTunnelClient:
     async def _run(self) -> None:
         delay = 1.0
         attempts = 0
+        lost_at: float | None = None
+        loop = asyncio.get_running_loop()
         try:
             while self._running:
                 last: BaseException | None = None
                 try:
                     await self._handshake()
-                    delay, attempts = 1.0, 0
+                    delay, attempts, lost_at = 1.0, 0, None
                     self._ready.set()
                     self._wakeup.set()
                     try:
@@ -272,7 +257,10 @@ class ReTunnelClient:
                     self._wakeup.set()
                 if not self._running:
                     break
-                wait, delay = schedule(delay, last, random.random())
+                lost_at = lost_at if lost_at is not None else loop.time()
+                wait, delay = schedule(
+                    delay, last, random.random(), loop.time() - lost_at
+                )
                 logger.info("Reconnecting in %.1fs", wait)
                 await asyncio.sleep(wait)
         finally:
@@ -296,6 +284,7 @@ class ReTunnelClient:
         self.ws = await websockets.connect(
             self.server_addr,
             max_size=MAX_FRAME_SIZE,
+            compression=None,
             open_timeout=HANDSHAKE_TIMEOUT,
             # Declared explicitly rather than inherited (issuedb #65).
             # Client-side detection of a dead or PARTITIONED server does not
@@ -328,39 +317,17 @@ class ReTunnelClient:
         logger.info("Authenticated (protocol v%d)", self.protocol_version)
 
         for idx, cfg in enumerate(self._configs):
-            prev = self._tunnels.get(idx)
-            if cfg.hostname:
-                create = TunnelCreate(
-                    protocol=cfg.protocol,
-                    hostname=cfg.hostname,
-                    remote_port=cfg.remote_port,
-                )
-            elif cfg.spa or (prev is not None and prev.path):
-                create = TunnelCreate(
-                    protocol=cfg.protocol,
-                    path=(
-                        prev.path
-                        if prev is not None and prev.path
-                        else (cfg.path or "")
-                    ),
-                    remote_port=cfg.remote_port,
-                )
-            else:
-                create = TunnelCreate(
-                    protocol=cfg.protocol,
-                    subdomain=(
-                        prev.subdomain if prev is not None else cfg.subdomain
-                    ),
-                    remote_port=cfg.remote_port,
-                )
+            create = create_request(cfg, self._tunnels.get(idx))
             await self.ws.send(serialize(create))
-            reply = await self._recv(HANDSHAKE_TIMEOUT)
+            reply = await next_reply(
+                self._recv, self._send_raw, self._early, HANDSHAKE_TIMEOUT
+            )
             if isinstance(reply, Error):
                 raise refusal(reply)
             if not isinstance(reply, TunnelCreated):
                 raise TunnelError(f"unexpected reply: {type(reply).__name__}")
             if cfg.hostname:
-                self._assert_hostname_honoured(cfg.hostname, reply.url)
+                assert_hostname_honoured(cfg.hostname, reply.url)
             self._tunnels[idx] = Tunnel(
                 id=reply.subdomain,
                 url=reply.url,
@@ -374,34 +341,10 @@ class ReTunnelClient:
                 "Tunnel ready: %s -> localhost:%d", reply.url, cfg.local_port
             )
 
-    @staticmethod
-    def _assert_hostname_honoured(requested: str, url: str) -> None:
-        """Refuse a tunnel the server did not actually serve on our hostname.
-
-        `TunnelCreate.hostname` is an OPTIONAL field, and the deserializer
-        drops fields it does not know (that is what keeps v1 peers working).
-        So a server older than issuedb #60 does not reject the request -- it
-        silently ignores the hostname and allocates a pool subdomain instead.
-        The user would see "Tunnel ready: https://calm-fox-12.retunnel.net"
-        after asking for https://app.example.com, and their DNS would point at
-        a name nothing was listening on.
-
-        An accepted-and-ignored flag is exactly the failure audit #47 called
-        out, so the client checks the answer rather than trusting it.
-        """
-        host = urlsplit(url).hostname or ""
-        if host.lower() != requested.lower():
-            raise TerminalError(
-                "HOSTNAME_IGNORED",
-                f"asked for https://{requested} but the server returned "
-                f"{url} -- this server does not support custom hostnames "
-                f"(needs the issuedb #60 server release)",
-                69,
-            )
-
     async def _teardown(self) -> None:
         tasks = [s.task for s in self._streams.values() if s.task is not None]
         self._streams.clear()
+        self._early.clear()
         for t in tasks:
             t.cancel()
         if tasks:
@@ -425,6 +368,9 @@ class ReTunnelClient:
         await self.ws.send(data)
 
     async def _message_loop(self) -> None:
+        early, self._early = self._early, []
+        for held in early:
+            self._on_stream(held)
         async for raw in self.ws:
             try:
                 msg = deserialize(
@@ -434,14 +380,22 @@ class ReTunnelClient:
                 # One bad frame must never take down every stream.
                 logger.warning("Ignoring undecodable frame: %s", e)
                 continue
-            if isinstance(msg, StreamOpen):
-                self._on_open(msg)
-            elif isinstance(msg, (StreamData, StreamClose, StreamReset)):
-                self._on_frame(msg)
+            if isinstance(msg, STREAM_MESSAGES):
+                self._on_stream(msg)
             elif isinstance(msg, Heartbeat):
                 await self._send_raw(serialize(HeartbeatAck()))
             elif isinstance(msg, Error):
                 logger.error("Server error %s: %s", msg.code, msg.message)
+
+    def _on_stream(self, msg: StreamMessage) -> None:
+        if isinstance(msg, StreamOpen):
+            self._on_open(msg)
+        elif isinstance(msg, StreamWindow):
+            state = self._streams.get(msg.stream_id)
+            if state is not None:
+                state.add_credit(msg.credit)
+        else:
+            self._on_frame(msg)
 
     def _config_for(self, tunnel_id: str) -> TunnelConfig:
         for t in self._tunnels.values():
@@ -462,10 +416,16 @@ class ReTunnelClient:
             msg.mode,
             msg.path,
         )
-        state = StreamState(msg.stream_id)
+        state = StreamState(
+            msg.stream_id,
+            self._send_raw if self.protocol_version >= 3 else None,
+        )
         self._streams[msg.stream_id] = state
         sender = Sender(
-            self._send_raw, msg.stream_id, self.protocol_version >= 2
+            self._send_raw,
+            msg.stream_id,
+            self.protocol_version >= 2,
+            state.credit,
         )
         cfg = self._config_for(msg.tunnel_id)
         if msg.mode == "ws":
@@ -487,6 +447,8 @@ class ReTunnelClient:
             await coro
         except asyncio.CancelledError:
             raise
+        except StreamClosedError:
+            logger.debug("stream %d: closed by the server", state.stream_id)
         except Exception as e:
             logger.error("stream %d handler failed: %s", state.stream_id, e)
             try:
@@ -500,11 +462,13 @@ class ReTunnelClient:
         finally:
             self._streams.pop(state.stream_id, None)
 
-    def _on_frame(self, msg: Any) -> None:
+    def _on_frame(self, msg: StreamData | StreamClose | StreamReset) -> None:
         state = self._streams.get(msg.stream_id)
         if state is None:
             logger.debug("frame for unknown stream %d", msg.stream_id)
             return
+        if not isinstance(msg, StreamData):
+            state.close_credit()
         try:
             state.queue.put_nowait(msg)
         except asyncio.QueueFull:
@@ -524,3 +488,6 @@ class ReTunnelClient:
             )
             self._bg.add(task)
             task.add_done_callback(self._bg.discard)
+
+
+__all__ = ["ReTunnelClient", "Tunnel", "TunnelConfig"]

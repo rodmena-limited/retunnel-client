@@ -4,6 +4,9 @@ import asyncio
 import logging
 from collections.abc import Callable, Coroutine
 
+from . import budget
+from .budget import GLOBAL_INBOUND_HIGH_WATER, InboundBudget
+from .flow import MAX_WINDOW, StreamClosedError, frame_cost
 from .messages import (
     MAX_CHUNK_SIZE,
     MAX_STREAMS_PER_CLIENT,
@@ -13,6 +16,7 @@ from .messages import (
     StreamData,
     StreamOpen,
     StreamReset,
+    StreamWindow,
     deserialize,
     serialize,
 )
@@ -21,16 +25,15 @@ from .stream import (
     MAX_MESSAGE_BYTES,
     MessageTooLarge,
     Stream,
-    StreamClosedError,
 )
 
 logger = logging.getLogger(__name__)
 
-# Global (per-connection) backpressure thresholds. The read loop pauses at the
-# high-water mark and resumes once buffered bytes fall to the low-water mark;
-# the hysteresis avoids thrashing on every chunk.
-GLOBAL_INBOUND_HIGH_WATER = 16 * 1024 * 1024
-GLOBAL_INBOUND_LOW_WATER = 4 * 1024 * 1024
+CREDIT_TIMEOUT = 900.0
+
+
+class StreamLimitExceeded(RuntimeError):
+    """The connection already carries MAX_STREAMS_PER_CLIENT streams."""
 
 
 def _is_power_of_two(n: int) -> bool:
@@ -47,12 +50,12 @@ def _is_power_of_two(n: int) -> bool:
 SendFn = Callable[[Message], Coroutine[None, None, None]]
 
 
-class StreamMultiplexer:
+class StreamMultiplexer(InboundBudget):
     def __init__(
         self, send_fn: SendFn, accept_peer_streams: bool = True
     ) -> None:
+        super().__init__()
         self._send = send_fn
-        self._streams: dict[int, Stream] = {}
         self._next_stream_id = 0
         self._lock = asyncio.Lock()
         self._closed = False
@@ -62,58 +65,25 @@ class StreamMultiplexer:
         # unbounded server-side Stream objects, because the
         # MAX_STREAMS_PER_CLIENT cap lived only in allocate_stream().
         self._accept_peer_streams = accept_peer_streams
-        # Protocol version negotiated with the peer (messages.PROTOCOL_VERSION
-        # semantics). Decides whether send_data() frames messages with `fin`.
-        self.peer_version = 1
         self._rejected_peer_opens = 0
-        self._buffered_bytes = 0
-        self._capacity = asyncio.Event()
-        self._capacity.set()
+        self._deliveries: set[asyncio.Task[None]] = set()
 
     @property
     def active_streams(self) -> int:
         return len(self._streams)
 
-    @property
-    def buffered_bytes(self) -> int:
-        """Total inbound bytes buffered across all streams on this connection."""
-        return self._buffered_bytes
-
-    @property
-    def has_capacity(self) -> bool:
-        """False while buffered data is above the high-water mark."""
-        return self._capacity.is_set()
-
-    def _account_reserve(self, n: int) -> None:
-        self._buffered_bytes += n
-        if self._buffered_bytes >= GLOBAL_INBOUND_HIGH_WATER:
-            self._capacity.clear()
-
-    def _account_release(self, n: int) -> None:
-        self._buffered_bytes -= n
-        if self._buffered_bytes < 0:
-            self._buffered_bytes = 0
-        if self._buffered_bytes <= GLOBAL_INBOUND_LOW_WATER:
-            self._capacity.set()
-
-    async def wait_for_capacity(self, timeout: float | None = None) -> bool:
-        """Block while buffered data is above the high-water mark.
-
-        The transport read loop awaits this before reading the next frame. Not
-        reading stops draining the socket, so TCP flow control pushes back on
-        the peer and it stops sending -- which is what real backpressure is.
-        Returns False if the timeout expired while still over budget.
-        """
-        if self._capacity.is_set():
-            return True
-        try:
-            if timeout is None:
-                await self._capacity.wait()
-            else:
-                await asyncio.wait_for(self._capacity.wait(), timeout=timeout)
-            return True
-        except asyncio.TimeoutError:
-            return False
+    async def _grant(self, stream_id: int, cost: int) -> None:
+        stream = self._streams.get(stream_id)
+        if stream is None or stream.window is None:
+            return
+        room = (
+            self._buffered_bytes < self.high_water // 4
+            and InboundBudget.process_buffered
+            < budget.PROCESS_INBOUND_LIMIT // 2
+        )
+        credit = stream.window.consumed(cost, may_grow=room)
+        if credit and not self._closed:
+            await self._send(StreamWindow(stream_id, credit))
 
     @property
     def stream_ids(self) -> set[int]:
@@ -140,8 +110,10 @@ class StreamMultiplexer:
         a v1 peer so they never appear on the wire).
         """
         async with self._lock:
+            if self._closed:
+                raise StreamClosedError("Multiplexer closed")
             if len(self._streams) >= MAX_STREAMS_PER_CLIENT:
-                raise RuntimeError(
+                raise StreamLimitExceeded(
                     f"Max streams ({MAX_STREAMS_PER_CLIENT}) exceeded"
                 )
             stream_id = self._next_stream_id
@@ -149,6 +121,8 @@ class StreamMultiplexer:
             stream = Stream(
                 stream_id, tunnel_id, mode, on_release=self._account_release
             )
+            if self.flow_control:
+                stream.enable_flow_control(self._grant)
             self._streams[stream_id] = stream
         msg = StreamOpen(
             stream_id=stream_id,
@@ -160,8 +134,31 @@ class StreamMultiplexer:
             method=method,
             has_body=has_body,
         )
-        await self._send(msg)
+        try:
+            await self._deliver(msg)
+        except asyncio.CancelledError:
+            self._remove_stream(stream_id)
+            self._spawn(StreamReset(stream_id=stream_id, reason="cancelled"))
+            raise
+        except BaseException:
+            self._remove_stream(stream_id)
+            raise
         return stream
+
+    def _spawn(self, msg: Message) -> asyncio.Task[None]:
+        task: asyncio.Task[None] = asyncio.create_task(self._send(msg))
+        self._deliveries.add(task)
+        task.add_done_callback(self._delivered)
+        return task
+
+    def _delivered(self, task: asyncio.Task[None]) -> None:
+        self._deliveries.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.debug("control frame not delivered: %r", task.exception())
+
+    async def _deliver(self, msg: Message) -> None:
+        """Send `msg` whole even if the calling task is cancelled."""
+        await asyncio.shield(self._spawn(msg))
 
     async def send_frame(
         self,
@@ -176,6 +173,11 @@ class StreamMultiplexer:
         with fin=True)."""
         if self._closed:
             raise StreamClosedError("Multiplexer closed")
+        if self.flow_control:
+            stream = self._streams.get(stream_id)
+            if stream is None or stream.credit is None:
+                raise StreamClosedError("stream closed")
+            await stream.credit.take(frame_cost(data), CREDIT_TIMEOUT)
         await self._send(
             StreamData(
                 stream_id=stream_id, data=data, ws_type=ws_type, fin=fin
@@ -222,23 +224,23 @@ class StreamMultiplexer:
         code: int | None = None,
         reason: str | None = None,
     ) -> None:
-        await self._send(
+        self._remove_stream(stream_id)
+        await self._deliver(
             StreamClose(
                 stream_id=stream_id,
                 code=code,
                 reason=reason,
             )
         )
-        self._remove_stream(stream_id)
 
     async def send_reset(self, stream_id: int, reason: str = "") -> None:
-        await self._send(StreamReset(stream_id=stream_id, reason=reason))
         stream = self._streams.get(stream_id)
         if stream:
             # A reset is abnormal on our side too: a local reader must not
             # mistake it for a clean end.
             stream.feed_abort(reason=reason or "reset")
         self._remove_stream(stream_id)
+        await self._deliver(StreamReset(stream_id=stream_id, reason=reason))
 
     async def dispatch(self, msg: Message) -> None:
         if isinstance(msg, StreamData):
@@ -246,7 +248,10 @@ class StreamMultiplexer:
             if stream is None:
                 logger.debug("Data for unknown stream %d", msg.stream_id)
                 return
-            if stream.feed_data(msg.data, msg.ws_type, msg.fin):
+            within = stream.window is None or stream.window.received(
+                frame_cost(msg.data)
+            )
+            if within and stream.feed_data(msg.data, msg.ws_type, msg.fin):
                 self._account_reserve(len(msg.data))
             elif not stream.closed:
                 # Past the per-stream safety valve. Backpressure should have
@@ -259,6 +264,10 @@ class StreamMultiplexer:
                 )
                 stream.feed_abort(reason="buffer overflow")
                 await self.send_reset(msg.stream_id, reason="buffer overflow")
+        elif isinstance(msg, StreamWindow):
+            stream = self._streams.get(msg.stream_id)
+            if stream is not None and stream.credit is not None:
+                stream.credit.add(min(msg.credit, 2 * MAX_WINDOW))
         elif isinstance(msg, StreamClose):
             stream = self._streams.get(msg.stream_id)
             if stream is None:
@@ -349,7 +358,7 @@ class StreamMultiplexer:
             stream.feed_abort(reason=reason)
             stream.drain_accounting()
         self._streams.clear()
-        self._buffered_bytes = 0
+        self._account_release(self._buffered_bytes)
         self._capacity.set()
 
 
@@ -363,12 +372,12 @@ def decode(data: bytes) -> Message:
 
 __all__ = [
     "GLOBAL_INBOUND_HIGH_WATER",
-    "GLOBAL_INBOUND_LOW_WATER",
     "MAX_INBOUND_BYTES",
     "MAX_MESSAGE_BYTES",
     "MessageTooLarge",
     "Stream",
     "StreamClosedError",
+    "StreamLimitExceeded",
     "StreamMultiplexer",
     "decode",
     "encode",

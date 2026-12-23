@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retunnel"
-version = "3.4.0"
+version = "3.5.0"
 description = "ReTunnel - Securely expose local servers to the internet"
 authors = [{name = "ReTunnel Team", email = "support@retunnel.com"}]
 license = "MIT"
@@ -14,13 +14,16 @@ requires-python = ">=3.9"
 dependencies = [
     # Floors are the oldest releases with no known advisory (pip-audit, #93);
     # ceilings stop an untested major release breaking a pinned install.
-    "aiohttp>=3.13.5,<4",
+    # Python 3.9 has no fixed aiohttp or msgpack release (issuedb #113, #124).
+    "aiohttp>=3.14.4,<4; python_version >= '3.10'",
+    "aiohttp>=3.13.5,<3.14; python_version < '3.10'",
     "multidict>=6.0.0,<7",
     "yarl>=1.9.0,<2",
     # The control connection uses the asyncio client that became the default
     # in 14.0 (max_size/open_timeout/ssl keywords) (audit #47 D6).
     "websockets>=14.0,<17",
-    "msgpack>=1.1.2,<2",
+    "msgpack>=1.2.3,<2; python_version >= '3.10'",
+    "msgpack>=1.1.2,<2; python_version < '3.10'",
     "click>=8.1.8,<9",
     "pyyaml>=6.0.2,<7",
     "pydantic>=2.0.0,<3",

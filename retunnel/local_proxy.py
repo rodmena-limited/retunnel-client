@@ -35,6 +35,7 @@ _SKIP_AUTO = frozenset({"Accept", "Accept-Encoding", "User-Agent"})
 LOCAL_HOSTS = ("127.0.0.1", "::1")
 LOCAL_POOL_LIMIT = MAX_STREAMS_PER_CLIENT
 LOCAL_CONNECT_TIMEOUT = 30.0
+LOCAL_HEADER_LIMIT = 64 * 1024
 # The name used in logs and messages.
 LOCAL_HOST = "localhost"
 
@@ -80,6 +81,8 @@ class LocalProxy:
     def _new_session() -> aiohttp.ClientSession:
         return aiohttp.ClientSession(
             auto_decompress=False,
+            max_line_size=LOCAL_HEADER_LIMIT,
+            max_field_size=LOCAL_HEADER_LIMIT,
             connector=aiohttp.TCPConnector(limit=LOCAL_POOL_LIMIT),
             # No overall deadline: the server's idle timeout governs
             # long-lived responses (SSE, slow origins). `connect` bounds the

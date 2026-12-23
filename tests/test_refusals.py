@@ -25,7 +25,7 @@ def _cfg() -> TunnelConfig:
 @pytest.fixture(autouse=True)
 def fast_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        client_mod, "schedule", lambda delay, exc, r: (0.01, delay)
+        client_mod, "schedule", lambda delay, exc, r, down: (0.01, delay)
     )
 
 

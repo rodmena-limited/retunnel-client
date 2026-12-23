@@ -9,7 +9,12 @@ import pytest
 
 from retunnel.client.client import ReTunnelClient, TunnelConfig
 from retunnel.core.exceptions import TerminalError
-from retunnel.msg.messages import Heartbeat, HeartbeatAck, serialize
+from retunnel.msg.messages import (
+    PROTOCOL_VERSION,
+    Heartbeat,
+    HeartbeatAck,
+    serialize,
+)
 
 from .fake_server import Conn, FakeServer, hold_open
 
@@ -24,7 +29,7 @@ def _cfg(**kw: object) -> TunnelConfig:
 async def test_v2_negotiation_and_tunnel_created() -> None:
     async def script(conn: Conn) -> None:
         auth = await conn.expect_auth(version=2)
-        assert getattr(auth, "version", None) == 2
+        assert getattr(auth, "version", None) == PROTOCOL_VERSION
         create = await conn.expect_create()
         assert getattr(create, "subdomain", None) == "wanted"
         await hold_open(conn)

@@ -117,7 +117,7 @@ def _print_dns(state: dict[str, Any]) -> None:
 
 
 _CERT_STATE_NOTE = {
-    "not_requested": "certificate not requested yet",
+    "not_requested": "waiting for the certificate request",
     "in_progress": "certificate is being issued now",
     "issued": "certificate issued",
     "failed": "certificate issuance FAILED",
@@ -228,13 +228,6 @@ def hostname_verify(name: str, as_json: bool) -> None:
     if body.get("dns_points_at_retunnel") is False:
         click.echo(f"WARNING: {body.get('dns_hint')}", err=True)
     if not body.get("certificate"):
-        # The wording follows the SERVER's reported state rather than an
-        # assumption about it. #62 removed a claim that issuance was under way
-        # when nothing issued certificates at all; #66 made issuance automatic,
-        # so the same sentence is now true -- but only when the server says so.
-        # Reading it off certificate_state keeps the two in step, and a server
-        # with automatic issuance disabled still tells the user to ask an
-        # operator.
         state = str(body.get("certificate_state") or "")
         if state == "failed":
             click.echo(
@@ -242,6 +235,14 @@ def hostname_verify(name: str, as_json: bool) -> None:
                 f"\n  {body.get('certificate_error') or 'no reason recorded'}"
                 "\nIt will be retried automatically; `retunnel hostname list`"
                 "\nshows the current state."
+            )
+        elif state in ("not_requested", "") and (
+            body.get("certificate_automatic") is not False
+        ):
+            click.echo(
+                "\nThe TLS certificate is requested automatically, normally"
+                "\nwithin a minute of the DNS records pointing here."
+                "\nRun `retunnel hostname list` until it shows 'ready'."
             )
         elif state in ("not_requested", ""):
             click.echo(

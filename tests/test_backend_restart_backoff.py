@@ -81,7 +81,7 @@ def test_backend_down_caps_a_grown_backoff(r: float) -> None:
 
 @pytest.mark.parametrize("r", [0.0, 0.5, 0.999])
 def test_other_failures_keep_the_long_cap(r: float) -> None:
-    wait, following = refusals.schedule(60.0, ConnectionRefusedError(), r)
+    wait, following = refusals.schedule(60.0, _Status(429), r)
     assert wait <= refusals.MAX_BACKOFF
     assert following == refusals.MAX_BACKOFF
     assert refusals.schedule(60.0, None, 0.999)[0] > refusals.FAST_BACKOFF
@@ -108,9 +108,9 @@ async def test_supervisor_retries_fast_after_edge_502(
     waits: list[float] = []
 
     def grown(
-        delay: float, exc: BaseException | None, r: float
+        delay: float, exc: BaseException | None, r: float, down: float
     ) -> tuple[float, float]:
-        wait, following = real(refusals.MAX_BACKOFF, exc, r)
+        wait, following = real(refusals.MAX_BACKOFF, exc, r, down)
         waits.append(wait)
         return 0.01, following
 

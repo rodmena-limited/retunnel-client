@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 
 from typing_extensions import TypeAlias
+
+from .flow import (
+    ReceiveWindow,
+    SendCredit,
+    frame_cost,
+)
 
 # One queued item: (payload, ws_type, fin). See Stream.feed_data.
 Frame: TypeAlias = "tuple[bytes, str | None, bool | None]"
@@ -22,10 +29,6 @@ _EOF = None
 # above the global high-water mark so it is not reached in normal operation.
 MAX_INBOUND_BYTES = 64 * 1024 * 1024
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
-
-
-class StreamClosedError(Exception):
-    pass
 
 
 class MessageTooLarge(Exception):
@@ -63,10 +66,27 @@ class Stream:
         # Notifies the owning multiplexer that N buffered bytes were released,
         # so global backpressure accounting stays accurate.
         self._on_release = on_release
+        self.last_read = time.monotonic()
+        self.credit: SendCredit | None = None
+        self.window: ReceiveWindow | None = None
+        self._grant: Callable[[int, int], Awaitable[None]] | None = None
+
+    def enable_flow_control(
+        self, grant: Callable[[int, int], Awaitable[None]]
+    ) -> None:
+        """Use v3 credit; `grant(stream_id, cost)` reports consumed bytes."""
+        self.credit = SendCredit()
+        self.window = ReceiveWindow()
+        self._grant = grant
 
     @property
     def buffered_bytes(self) -> int:
         return self._inbound_bytes
+
+    @property
+    def unread(self) -> bool:
+        """True while a frame is queued that no reader has taken."""
+        return not self._inbound.empty()
 
     def feed_data(
         self,
@@ -96,6 +116,8 @@ class Stream:
         self._close_code = code
         self._close_reason = reason
         self._close_event.set()
+        if self.credit is not None:
+            self.credit.close()
         self._inbound.put_nowait(_EOF)
 
     def feed_abort(self, reason: str | None = None) -> None:
@@ -115,6 +137,7 @@ class Stream:
         return self._aborted
 
     def _release(self, n: int) -> None:
+        n = min(n, self._inbound_bytes)
         self._inbound_bytes -= n
         if self._on_release is not None and n:
             self._on_release(n)
@@ -124,12 +147,21 @@ class Stream:
         if self._inbound_bytes:
             self._release(self._inbound_bytes)
 
+    def discard(self) -> None:
+        """Drop everything queued, so a stalled reader frees its memory."""
+        while not self._inbound.empty():
+            self._inbound.get_nowait()
+        self.drain_accounting()
+
     async def _next_item(self) -> Frame | None:
         if self._closed and self._inbound.empty():
             return None
         item = await self._inbound.get()
         if item is _EOF or item is None:
             return None
+        self.last_read = time.monotonic()
+        if self._grant is not None and not self._closed:
+            await self._grant(self.stream_id, frame_cost(item[0]))
         return item
 
     async def read_frame(self) -> Frame | None:
