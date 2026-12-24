@@ -14,7 +14,6 @@ import click
 from ..core.conf_store import ConfigUnreadable
 from ..core.exceptions import TerminalError
 from .client import ReTunnelClient, TunnelConfig
-from .config_manager import config_manager
 
 # Exit codes following Unix conventions
 EXIT_SUCCESS = 0
@@ -109,21 +108,10 @@ async def run_tunnels(
     if logger is None:
         logger = logging.getLogger("retunnel")
 
-    if not token:
-        try:
-            token = await config_manager.get_auth_token()
-        except ConfigUnreadable as exc:
-            echo_stderr(config_unreadable_message(exc))
-            return EXIT_CONFIG
-
-    client = ReTunnelClient(
-        server_addr=server or "wss://retunnel.net",
-        auth_token=token or "",
-        ssl_verify=ssl_verify,
-    )
+    client = ReTunnelClient(server, token, ssl_verify)
 
     shutdown_event = asyncio.Event()
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, shutdown_event.set)
@@ -167,6 +155,9 @@ async def run_tunnels(
             )
             return int(code) if code else EXIT_ERROR
         return EXIT_SUCCESS
+    except ConfigUnreadable as e:
+        echo_stderr(config_unreadable_message(e))
+        return EXIT_CONFIG
     except TerminalError as e:
         echo_stderr(f"Error: {e}")
         return e.exit_code

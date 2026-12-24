@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.6.0 (2026-12-24)
+
+- **Python 3.11 is the oldest supported version.** Python 3.9 and 3.10 no
+  longer get security fixes. On those versions pip installs 3.5.0, which stays
+  available and gets no more fixes.
+- **Connecting from Python keeps your account.** `ReTunnelClient(url, "")`
+  followed by `connect()` registered a new account and replaced the token in
+  `~/.retunnel.conf`. It now uses the saved token. The command line was not
+  affected.
+- `ReTunnelClient()` needs no arguments and works with `async with`.
+- **`retunnel start` refuses a file it does not fully understand.** An unknown
+  key was ignored, so a tunnel with `basic_auth:` in place of `auth:` was open
+  to everyone. The client now names the key and exits with code 2. The message
+  never contains a password or a token from the file.
+- A variable that is not set stops `retunnel start` with its name. Earlier
+  versions sent the text `${RETUNNEL_AUTH_TOKEN}` as the token.
+- `${NAME}` also works inside a longer value, for example
+  `auth: demo:${PASSWORD}`.
+- `retunnel start` connects to `wss://retunnel.net` when the file has no
+  `server_addr`. It used to try `localhost:6400`. `RETUNNEL_SERVER` and
+  `log_level` in the file now work with `start`.
+- `retunnel config --example` prints a file that works with the hosted service.
+- The first run waits up to 30 seconds for the registration instead of 2.
+- A client with several tunnels resets a request for a tunnel it does not have.
+
 ## 3.5.0 (2026-12-23)
 
 - **A slow or stalled visitor no longer holds up the others.** Earlier

@@ -88,10 +88,9 @@ async def _close_local(
     limit restarts with each message, so an app that only sends would never
     be let go (#124)."""
     try:
-        await asyncio.wait_for(
-            ws.close(code=code, message=reason.encode()), LOCAL_CLOSE_WAIT
-        )
-    except asyncio.TimeoutError:
+        async with asyncio.timeout(LOCAL_CLOSE_WAIT):
+            await ws.close(code=code, message=reason.encode())
+    except TimeoutError:
         logger.debug("the local app did not answer the close; dropped it")
 
 

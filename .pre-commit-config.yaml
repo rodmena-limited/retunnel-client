@@ -20,8 +20,7 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.2
     hooks:
-      # Target is py39 (set in pyproject.toml): this package is published to
-      # PyPI and must import on its minimum supported Python.
+      # The target version is set in pyproject.toml.
       - id: ruff
         files: ^(retunnel|tests)/
 

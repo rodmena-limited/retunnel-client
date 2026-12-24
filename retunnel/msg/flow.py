@@ -39,8 +39,9 @@ class SendCredit:
         while self._credit <= 0 and not self._closed:
             self._changed.clear()
             try:
-                await asyncio.wait_for(self._changed.wait(), timeout)
-            except asyncio.TimeoutError:
+                async with asyncio.timeout(timeout):
+                    await self._changed.wait()
+            except TimeoutError:
                 raise StreamClosedError("peer stopped reading") from None
         if self._closed:
             raise StreamClosedError("stream closed")

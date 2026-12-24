@@ -71,12 +71,7 @@ def _run(coro: Any) -> tuple[int, dict[str, Any]]:
     try:
         result: tuple[int, dict[str, Any]] = asyncio.run(coro)
         return result
-    except (
-        aiohttp.ClientError,
-        ssl.SSLError,
-        OSError,
-        asyncio.TimeoutError,
-    ) as exc:
+    except (TimeoutError, aiohttp.ClientError, ssl.SSLError, OSError) as exc:
         click.echo(f"Error: {type(exc).__name__}: {exc}", err=True)
         sys.exit(EXIT_ERROR)
 

@@ -1,229 +1,101 @@
-# ReTunnel Client
+# reTunnel client
 
-[![PyPI Version](https://badge.fury.io/py/retunnel.svg)](https://pypi.org/project/retunnel/)
-[![Python Versions](https://img.shields.io/pypi/pyversions/retunnel.svg)](https://pypi.org/project/retunnel/)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/retunnel.svg)](https://pypi.org/project/retunnel/)
+[![Python versions](https://img.shields.io/pypi/pyversions/retunnel.svg)](https://pypi.org/project/retunnel/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/rodmena-limited/retunnel-client/blob/main/LICENSE)
 
-ReTunnel is a secure tunnel service that allows you to expose local servers to the internet. This is the official Python client library and CLI.
-
-## Features
-
-- 🚀 **Easy to use** - Single command to expose your local server
-- 🔒 **Secure** - All connections are encrypted
-- 🌐 **HTTP/HTTPS and TCP** - Support for web and TCP services
-- 🔑 **Automatic registration** - No sign-up required for basic usage
-- ⚡ **High performance** - Built with asyncio for efficiency
-- 🎛️ **Professional CLI** - Rich terminal interface with Typer
-
-## Installation
+`retunnel` gives a web server on your own machine a public HTTPS address. Use it to receive webhooks while you
+debug, or to show someone work that is not deployed yet.
 
 ```bash
-pip install retunnel
+pipx install retunnel
+retunnel http 3000
 ```
 
-Requires Python 3.9 or higher.
+```
+Connecting to ReTunnel server...
+https://cheerful-lovelace.retunnel.net
 
-## Quick Start
+Forwarding https://cheerful-lovelace.retunnel.net -> localhost:3000
 
-### HTTP Tunnel
-
-Expose a local web server on port 8080:
-
-```bash
-retunnel http 8080
+Press Ctrl+C to stop
 ```
 
-### TCP Tunnel
+The first run creates an account for the machine and saves its token in `~/.retunnel.conf`. You do not enter an
+email address.
 
-Expose a local TCP service on port 22:
+The client needs Python 3.11 or newer. On an older Python, pip installs version 3.5.0, which gets no more fixes.
 
-```bash
-retunnel tcp 22
-```
+## Common tasks
 
-### With Custom Subdomain
+| Task | Command |
+|---|---|
+| Ask for the name you had before | `retunnel http 3000 --subdomain cheerful-lovelace` |
+| Ask visitors for a password | `retunnel http 3000 --auth demo:choose-a-password` |
+| Use your own domain | `retunnel http 3000 --hostname dev.example.com` |
+| Print the address as JSON | `retunnel --json http 3000` |
+| Start every tunnel in `retunnel.yml` | `retunnel start` |
 
-Request a specific subdomain (subject to availability):
+`--subdomain` works with a name that your account already has. For a name of your choice,
+[use your own domain](https://retunnel.com/docs/custom-domains/).
 
-```bash
-retunnel http 8080 --subdomain myapp
-```
+Your app sees visitors as local connections, so a rule that trusts `localhost` lets everyone in. Read
+[what a tunnel exposes](https://retunnel.com/docs/security/) before you leave one running.
 
-### With Authentication
-
-Protect your tunnel with HTTP Basic Auth:
-
-```bash
-retunnel http 8080 --auth user:password
-```
-
-## Configuration
-
-### Server Endpoint
-
-By default, ReTunnel connects to `localhost:6400`. You can configure this using:
-
-- Environment variable: `RETUNNEL_SERVER_ENDPOINT=your.server.com:port`
-- Command-line option: `--server your.server.com:port`
-- Configuration file: `server_addr: your.server.com:port`
-
-### Save Authentication Token
-
-Save your auth token for persistent access:
-
-```bash
-retunnel authtoken YOUR_AUTH_TOKEN
-```
-
-### Configuration File
-
-Create a `retunnel.yml` file to define multiple tunnels:
+## Several tunnels
 
 ```yaml
-server_addr: ${RETUNNEL_SERVER_ENDPOINT:localhost:6400}
-auth_token: ${RETUNNEL_AUTH_TOKEN}
-log_level: INFO
-
+# retunnel.yml
 tunnels:
   - name: web
     protocol: http
-    local_port: 8080
-    subdomain: myapp
-
-  - name: api
-    protocol: http
     local_port: 3000
-    auth: user:pass
-
-  - name: ssh
-    protocol: tcp
-    local_port: 22
+  - name: preview
+    protocol: http
+    local_port: 5173
+    auth: demo:${PREVIEW_PASSWORD}
 ```
 
-Then start all tunnels:
+A value written as `${NAME}` is read from the environment. `retunnel config --example` prints a file to start from.
 
-```bash
-retunnel start retunnel.yml
-```
-
-## Environment Variables
-
-- `RETUNNEL_SERVER_ENDPOINT` - Server endpoint (default: `localhost:6400`)
-- `RETUNNEL_AUTH_TOKEN` - Authentication token
-- `RETUNNEL_LOG_LEVEL` - Logging level (DEBUG, INFO, WARNING, ERROR)
-
-## Python API
+## From Python
 
 ```python
 import asyncio
+
 from retunnel import ReTunnelClient, TunnelConfig
 
+
 async def main():
-    # Create client
-    client = ReTunnelClient()
+    async with ReTunnelClient() as client:
+        tunnel = await client.request_tunnel(TunnelConfig("http", 3000))
+        print(tunnel.url)
+        await asyncio.sleep(60)
 
-    # Connect to server
-    await client.connect()
-
-    # Create HTTP tunnel
-    config = TunnelConfig(protocol="http", local_port=8080)
-    tunnel = await client.request_tunnel(config)
-
-    print(f"Tunnel URL: {tunnel.url}")
-
-    # Keep running
-    await asyncio.Event().wait()
 
 asyncio.run(main())
 ```
 
-## Advanced Usage
+## Documentation
 
-### Custom Server
+- [Quick start](https://retunnel.com/docs/)
+- [Configuration and environment variables](https://retunnel.com/docs/configuration/)
+- [Run as a service](https://retunnel.com/docs/run-as-a-service/)
+- [Limits](https://retunnel.com/docs/limits/)
+- [Error messages and exit codes](https://retunnel.com/docs/errors/)
+- [Changelog](https://retunnel.com/changelog/)
 
-Connect to a self-hosted ReTunnel server:
-
-```bash
-retunnel http 8080 --server your-server.com:8000
-```
-
-### Multiple Tunnels
-
-Use the configuration file to manage multiple tunnels simultaneously.
-
-### Logging
-
-Set log level for debugging:
+## Work on the client
 
 ```bash
-retunnel http 8080 --log-level DEBUG
-```
-
-## CLI Commands
-
-- `retunnel http PORT` - Create HTTP tunnel
-- `retunnel tcp PORT` - Create TCP tunnel
-- `retunnel start CONFIG` - Start tunnels from config file
-- `retunnel authtoken TOKEN` - Save authentication token
-- `retunnel account email ADDRESS` - Send a verification code to ADDRESS
-- `retunnel account verify CODE` - Record the address once you have the code
-- `retunnel account show` - Show the account id and whether its address is verified
-- `retunnel config` - Manage configuration
-- `retunnel version` - Show version
-- `retunnel credits` - Show open source credits
-
-## Development
-
-### Setup
-
-```bash
-# Clone repository
-git clone https://github.com/retunnel/retunnel-client
+git clone https://github.com/rodmena-limited/retunnel-client
 cd retunnel-client
-
-# Install with development dependencies
 make install-dev
+make check
 ```
 
-### Testing
+`make check` runs the formatters, the linters, mypy in strict mode and the tests.
 
-```bash
-# Run tests
-make test
+## Licence
 
-# Run linting
-make lint
-
-# Run type checking
-make typecheck
-
-# Format code
-make format
-```
-
-### Building
-
-```bash
-make build
-```
-
-## License
-
-MIT License - see LICENSE file for details.
-
-## Credits
-
-ReTunnel uses these excellent open source libraries:
-
-- aiohttp - Async HTTP client/server
-- websockets - WebSocket client/server
-- msgpack - Efficient serialization
-- typer - CLI framework
-- rich - Terminal formatting
-- pydantic - Data validation
-
-## Support
-
-- Documentation: https://retunnel.com
-- Issues: https://github.com/retunnel/retunnel-client/issues
-- Email: support@retunnel.com
+MIT. reTunnel is a product of [RODMENA LIMITED](https://rodmena.com).

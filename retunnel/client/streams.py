@@ -11,9 +11,7 @@ import base64
 import binascii
 import hmac
 from collections.abc import Awaitable, Callable
-from typing import Union
-
-from typing_extensions import TypeAlias
+from typing import TypeAlias
 
 from retunnel.msg.flow import ReceiveWindow, SendCredit, frame_cost
 from retunnel.msg.messages import (
@@ -31,7 +29,7 @@ from retunnel.msg.messages import (
 # is slower than the server must not let memory grow without bound.
 MAX_STREAM_QUEUE = 256
 
-InboundMsg: TypeAlias = Union[StreamData, StreamClose, StreamReset]
+InboundMsg: TypeAlias = StreamData | StreamClose | StreamReset
 # A reassembled item: ("data", payload, ws_type) or ("close", code, reason).
 Message: TypeAlias = "tuple[str, bytes | int | None, str | None]"
 SendRaw: TypeAlias = "Callable[[bytes], Awaitable[None]]"

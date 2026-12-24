@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import ssl
 from pathlib import Path
 from typing import Any
@@ -89,7 +90,7 @@ async def test_requests_during_the_handshake_are_served_after_it() -> None:
     [
         ConnectionRefusedError(),
         ConnectionResetError(),
-        asyncio.TimeoutError(),
+        TimeoutError(),
         TimeoutError(),
         _Closed(1012),
     ],
@@ -204,18 +205,21 @@ def test_verify_says_how_the_certificate_is_issued(
 
 def test_dependency_floors_exclude_known_advisories() -> None:
     text = (Path(__file__).parent.parent / "pyproject.toml").read_text()
-    assert "aiohttp>=3.14.4,<4; python_version >= '3.10'" in text
-    assert "msgpack>=1.2.3,<2; python_version >= '3.10'" in text
+    assert '"aiohttp>=3.14.4,<4",' in text
+    assert '"msgpack>=1.2.3,<2",' in text
+    assert "python_version" not in text.partition("[tool.")[0]
 
 
 @pytest.mark.asyncio
 async def test_the_control_connection_offers_no_compression() -> None:
     offered: list[Any] = []
+    agents: list[str] = []
 
     async def script(conn: Conn) -> None:
         request = conn.ws.request
         assert request is not None
         offered.append(request.headers.get("Sec-WebSocket-Extensions"))
+        agents.append(request.headers.get("User-Agent", ""))
         await conn.expect_auth()
         await conn.expect_create()
         await hold_open(conn)
@@ -230,6 +234,7 @@ async def test_the_control_connection_offers_no_compression() -> None:
         finally:
             await client.close()
     assert offered == [None]
+    assert re.fullmatch(r"retunnel/\d+\.\d+\.\d+ Python/3\.\d+\..+", agents[0])
 
 
 @pytest.mark.asyncio

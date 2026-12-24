@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Union
+from typing import TypeAlias
 from urllib.parse import urlsplit
-
-from typing_extensions import TypeAlias
 
 from retunnel.core.exceptions import TerminalError
 from retunnel.msg.messages import (
@@ -25,9 +22,9 @@ from retunnel.msg.messages import (
 
 from .models import Tunnel, TunnelConfig
 
-StreamMessage: TypeAlias = Union[
-    StreamOpen, StreamData, StreamClose, StreamReset, StreamWindow
-]
+StreamMessage: TypeAlias = (
+    StreamOpen | StreamData | StreamClose | StreamReset | StreamWindow
+)
 STREAM_MESSAGES = (
     StreamOpen,
     StreamData,
@@ -38,17 +35,14 @@ STREAM_MESSAGES = (
 
 
 async def next_reply(
-    recv: Callable[[float], Awaitable[Message]],
+    recv: Callable[[], Awaitable[Message]],
     send: Callable[[bytes], Awaitable[None]],
     early: list[StreamMessage],
-    limit: float,
 ) -> Message:
     """The next handshake reply. Public requests that arrive first are kept
     in `early`, because the server may route to a tunnel before its reply."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + limit
     while True:
-        msg = await recv(max(0.0, deadline - loop.time()))
+        msg = await recv()
         if isinstance(msg, STREAM_MESSAGES):
             early.append(msg)
         elif isinstance(msg, Heartbeat):

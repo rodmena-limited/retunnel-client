@@ -1,25 +1,17 @@
-"""ReTunnel command-line interface.
-
-Enterprise-grade CLI with proper stdout/stderr separation,
-exit codes, and Unix compatibility.
-"""
+"""ReTunnel command-line interface: the URL goes to stdout, the rest to stderr."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
-import os
 import sys
-from pathlib import Path
-from typing import TYPE_CHECKING, TextIO
 
 import click
-import yaml
 
 from .. import __version__
-from ..core.config import AuthConfig, ClientConfig
+from ..core.config import LOG_LEVELS, AuthConfig
 from .account_cli import account as account_group
+from .cli_common import Context, pass_context, setup_logging
 from .cli_group import RelocatingGroup
 from .client import TunnelConfig
 from .hostname import InvalidHostname, normalize_hostname
@@ -32,76 +24,10 @@ from .runner import (
     echo_stdout,
     run_tunnels,
 )
+from .start_cli import config as config_command
+from .start_cli import start as start_command
 from .token_argv import TOKEN_HELP, reexec_without_token
 from .token_cli import token as token_group
-
-if TYPE_CHECKING:
-    # logging.StreamHandler is generic to type checkers but is NOT subscriptable
-    # at runtime on Python 3.9, which this package still supports. Aliasing it
-    # under TYPE_CHECKING keeps the annotation precise without a suppression.
-    _StreamHandlerBase = logging.StreamHandler[TextIO]
-else:
-    _StreamHandlerBase = logging.StreamHandler
-
-
-class FlushingStreamHandler(_StreamHandlerBase):
-    """StreamHandler that flushes after every emit for real-time output."""
-
-    def emit(self, record: logging.LogRecord) -> None:
-        super().emit(record)
-        self.flush()
-
-
-def setup_logging(
-    level: str = "INFO",
-    log_file: str | None = None,
-    quiet: bool = False,
-) -> logging.Logger:
-    """Set up logging with proper flushing and stderr output."""
-    logger = logging.getLogger("retunnel")
-    logger.setLevel(level.upper())
-
-    # Clear existing handlers
-    logger.handlers.clear()
-
-    # --quiet/--json suppress chatter, never errors: a scripted user must
-    # still see a reconnect failure or a refused subdomain on stderr.
-    console = FlushingStreamHandler(sys.stderr)
-    console.setLevel(logging.WARNING if quiet else level.upper())
-    console.setFormatter(
-        logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(message)s",
-            datefmt="%H:%M:%S",
-        )
-    )
-    logger.addHandler(console)
-
-    if log_file:
-        file_handler = logging.FileHandler(log_file)
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(
-            logging.Formatter(
-                "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-                datefmt="%Y-%m-%d %H:%M:%S",
-            )
-        )
-        logger.addHandler(file_handler)
-
-    return logger
-
-
-class Context:
-    """CLI context for sharing state."""
-
-    def __init__(self) -> None:
-        self.quiet: bool = False
-        self.json_output: bool = False
-        self.log_level: str = "INFO"
-        self.log_file: str | None = None
-        self.insecure: bool = False
-
-
-pass_context = click.make_pass_decorator(Context, ensure=True)
 
 
 @click.group(cls=RelocatingGroup, invoke_without_command=True)
@@ -122,9 +48,7 @@ pass_context = click.make_pass_decorator(Context, ensure=True)
 @click.option(
     "--log-level",
     "-l",
-    type=click.Choice(
-        ["DEBUG", "INFO", "WARNING", "ERROR"], case_sensitive=False
-    ),
+    type=click.Choice(LOG_LEVELS, case_sensitive=False),
     default="INFO",
     envvar="RETUNNEL_LOG_LEVEL",
     help="Set logging verbosity [default: INFO]",
@@ -330,76 +254,6 @@ def tcp(
 
 
 @cli.command()
-@click.argument(
-    "config_path",
-    type=click.Path(exists=True, path_type=Path),
-    default="retunnel.yml",
-    required=False,
-)
-@pass_context
-def start(ctx: Context, config_path: Path) -> None:
-    """Start tunnels from a YAML configuration file."""
-    logger = setup_logging(ctx.log_level, ctx.log_file, ctx.quiet)
-
-    try:
-        config = ClientConfig.from_yaml(config_path)
-        for t in config.tunnels:
-            if not t.hostname:
-                continue
-            if t.subdomain:
-                echo_stderr(
-                    f"Error: tunnel {t.name or t.local_port}: 'hostname' and "
-                    "'subdomain' are mutually exclusive"
-                )
-                sys.exit(EXIT_USAGE)
-            try:
-                t.hostname = normalize_hostname(t.hostname)
-            except InvalidHostname as exc:
-                echo_stderr(
-                    f"Error: tunnel {t.name or t.local_port}: "
-                    f"hostname {t.hostname!r}: {exc}"
-                )
-                sys.exit(EXIT_USAGE)
-        configs = [
-            TunnelConfig(
-                protocol=t.protocol,
-                local_port=t.local_port,
-                name=t.name,
-                subdomain=t.subdomain,
-                hostname=t.hostname,
-                auth=t.auth,
-                inspect=t.inspect,
-            )
-            for t in config.tunnels
-        ]
-        if not configs:
-            echo_stderr(f"Error: no tunnels defined in {config_path}")
-            sys.exit(EXIT_USAGE)
-        # All tunnels ride ONE control connection and are re-created together
-        # on reconnect (audit #47 G3).
-        exit_code = asyncio.run(
-            run_tunnels(
-                configs,
-                server=config.server_addr,
-                token=config.auth_token,
-                quiet=ctx.quiet,
-                json_output=ctx.json_output,
-                logger=logger,
-            )
-        )
-        sys.exit(exit_code)
-    except FileNotFoundError:
-        echo_stderr(f"Error: Config file not found: {config_path}")
-        sys.exit(EXIT_USAGE)
-    except yaml.YAMLError as e:
-        echo_stderr(f"Error: Invalid YAML in {config_path}: {e}")
-        sys.exit(EXIT_USAGE)
-    except Exception as e:
-        echo_stderr(f"Error: {e}")
-        sys.exit(EXIT_ERROR)
-
-
-@cli.command()
 @click.argument("token", required=False)
 @click.option(
     "--stdin", is_flag=True, help="Read token from stdin (for piping)"
@@ -426,69 +280,6 @@ def authtoken(token: str | None, stdin: bool) -> None:
 
 
 @cli.command()
-@click.option("--show", is_flag=True, help="Show current configuration")
-@click.option(
-    "--example", is_flag=True, help="Print example YAML configuration"
-)
-@click.option("--path", is_flag=True, help="Print config file path")
-def config(show: bool, example: bool, path: bool) -> None:
-    """View or manage ReTunnel configuration."""
-    auth_config = AuthConfig()
-
-    if path:
-        echo_stdout(str(auth_config.CONFIG_PATH))
-        return
-
-    if show:
-        echo_stderr("ReTunnel Configuration")
-        echo_stderr("=" * 40)
-        if auth_config.auth_token:
-            echo_stderr(
-                f"  Token: {auth_config.auth_token[:8]}...{auth_config.auth_token[-4:]}"
-            )
-        else:
-            echo_stderr("  Token: (not configured)")
-        echo_stderr(f"  Config: {auth_config.CONFIG_PATH}")
-        echo_stderr("")
-        echo_stderr("Environment:")
-        echo_stderr(
-            f"  RETUNNEL_SERVER: {os.environ.get('RETUNNEL_SERVER', '(not set)')}"
-        )
-        echo_stderr(
-            f"  RETUNNEL_AUTH_TOKEN: {'(set)' if os.environ.get('RETUNNEL_AUTH_TOKEN') else '(not set)'}"
-        )
-
-    elif example:
-        example_config = {
-            "server_addr": "wss://retunnel.net",
-            "auth_token": "${RETUNNEL_AUTH_TOKEN}",
-            "tunnels": [
-                {
-                    "name": "web",
-                    "protocol": "http",
-                    "local_port": 8080,
-                    "subdomain": "myapp",
-                },
-                {
-                    "name": "ssh",
-                    "protocol": "tcp",
-                    "local_port": 22,
-                },
-            ],
-        }
-        echo_stdout("# ReTunnel configuration file")
-        echo_stdout("# Save as retunnel.yml and run: retunnel start")
-        echo_stdout(
-            yaml.dump(
-                example_config, default_flow_style=False, sort_keys=False
-            )
-        )
-
-    else:
-        echo_stderr("Usage: retunnel config [--show|--example|--path]")
-
-
-@cli.command()
 def version() -> None:
     """Show version and build information."""
     echo_stdout(f"retunnel {__version__}")
@@ -512,7 +303,7 @@ def credits() -> None:
     for package, license_name, desc in credits_data:
         echo_stderr(f"  {package:<15} {license_name:<12} {desc}")
     echo_stderr("")
-    echo_stderr("Source: https://github.com/anthropics/retunnel")
+    echo_stderr("Source: https://github.com/rodmena-limited/retunnel-client")
 
 
 def main() -> None:
@@ -528,6 +319,8 @@ def main() -> None:
 # Registered here, BEFORE the __main__ block: placing it after would mean
 # main() had already run by the time the group was attached, so
 # `retunnel hostname ...` would not exist when invoked as a module.
+cli.add_command(start_command)
+cli.add_command(config_command)
 cli.add_command(hostname_group)
 cli.add_command(token_group)
 cli.add_command(account_group)

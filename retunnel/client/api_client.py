@@ -4,15 +4,18 @@ API client for ReTunnel server interactions
 
 from __future__ import annotations
 
+import logging
 import types
-from typing import Any
+from typing import Any, Self
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from aiohttp import ClientSession
-from typing_extensions import Self
 
-from ..core.exceptions import TerminalError
+from ..core.exceptions import AuthenticationError, TerminalError
+
+logger = logging.getLogger(__name__)
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=30, sock_connect=10)
 
 
 class APIError(Exception):
@@ -74,15 +77,15 @@ class ReTunnelAPIClient:
 
     async def __aenter__(self) -> Self:
         """Async context manager entry"""
-        # Add timeout for all requests (2 seconds)
-        timeout = aiohttp.ClientTimeout(total=2)
         # Use SSL verification setting (#27)
         # For localhost, always disable SSL verification
         ssl_context = (
             False if is_loopback_url(self.api_url) else self.ssl_verify
         )
         connector = aiohttp.TCPConnector(ssl=ssl_context)
-        self._session = ClientSession(timeout=timeout, connector=connector)
+        self._session = ClientSession(
+            timeout=REQUEST_TIMEOUT, connector=connector
+        )
         return self
 
     async def __aexit__(
@@ -168,16 +171,33 @@ class ReTunnelAPIClient:
             "POST", "/api/v1/auth/register", json_data=data
         )
 
-    async def refresh_token(self, auth_token: str) -> dict[str, Any]:
-        """Refresh authentication token
 
-        Args:
-            auth_token: Current auth token
+async def obtain_token(server_addr: str, ssl_verify: bool) -> str:
+    """The saved token, or that of a new anonymous account, which is saved."""
+    from . import config_manager as store
 
-        Returns:
-            New auth token data
-        """
-        headers = {"Authorization": f"Bearer {auth_token}"}
-        return await self._request(
-            "POST", "/api/v1/auth/refresh", headers=headers
-        )
+    manager = store.config_manager
+    saved = await manager.get_auth_token()
+    if saved:
+        return saved
+
+    logger.info("No auth token found, registering anonymous user...")
+    api_url = await manager.get_api_url()
+    if is_loopback_url(server_addr):
+        api_url = "http" + server_addr.removeprefix("ws").split("/api/v1/")[0]
+    async with ReTunnelAPIClient(api_url, ssl_verify=ssl_verify) as api:
+        try:
+            result = await api.register_user()
+        except Exception as e:
+            refusal = registration_refusal(e)
+            if refusal is not None:
+                raise refusal from e
+            raise AuthenticationError(
+                f"Failed to register anonymous user: {str(e) or repr(e)}"
+            ) from e
+    token = result.get("auth_token")
+    if not token:
+        raise AuthenticationError("No auth token in registration response")
+    await manager.set_auth_token(token)
+    logger.info("Successfully registered and saved auth token.")
+    return str(token)

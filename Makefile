@@ -1,8 +1,8 @@
-.PHONY: help test test-cov lint format format-check typecheck clean install install-dev build upload check
+.PHONY: help test test-cov lint format format-check typecheck clean install install-dev build check
 
-# Use Python 3.9 via uv
-PYTHON := uv run --python 3.9 python
-PIP := uv run --python 3.9 pip
+# The oldest supported Python, via uv
+PYTHON := uv run --python 3.11 python
+PIP := uv run --python 3.11 pip
 
 # Default target
 help:
@@ -17,7 +17,6 @@ help:
 	@echo "  install      Install package"
 	@echo "  install-dev  Install package with dev dependencies"
 	@echo "  build        Build distribution packages"
-	@echo "  upload       Upload to PyPI"
 	@echo "  check        Run all checks (format, lint, typecheck, test)"
 
 # Test targets
@@ -65,9 +64,6 @@ install-dev:
 
 build: clean
 	$(PYTHON) -m build
-
-upload: build
-	$(PYTHON) -m twine upload dist/*
 
 # Development workflow
 check: format lint typecheck test

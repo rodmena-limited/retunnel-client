@@ -85,7 +85,7 @@ class FakeServer:
         script = self.scripts[min(idx, len(self.scripts) - 1)]
         try:
             await script(conn)
-        except (websockets.ConnectionClosed, asyncio.TimeoutError):
+        except (TimeoutError, websockets.ConnectionClosed):
             return
 
     def _process_request(

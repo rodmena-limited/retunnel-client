@@ -4,15 +4,28 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Self
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import conf_store
 from .conf_store import ConfigUnreadable
+from .exceptions import ConfigurationError
+
+_REFERENCE = re.compile(r"\$\{([^}]*)\}")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 def get_config_dir() -> Path:
@@ -23,15 +36,47 @@ def get_config_dir() -> Path:
     return Path.home() / ".retunnel"
 
 
+def _from_environment(match: re.Match[str]) -> str:
+    name = match.group(1)
+    if not _NAME.fullmatch(name):
+        start = _NAME.match(name)
+        raise ConfigurationError(
+            f"${{{start.group() if start else ''}...}} is not supported: "
+            "write ${NAME} with the name of one environment variable"
+        )
+    value = os.environ.get(name)
+    if value is None:
+        raise ConfigurationError(f"environment variable {name} is not set")
+    return value
+
+
+def _describe(exc: ValidationError, data: dict[str, Any]) -> str:
+    """The first problem and where it is, without the value it holds."""
+    first = exc.errors(include_input=False, include_url=False)[0]
+    where = list(first["loc"])
+    message = first["msg"].removeprefix("Value error, ")
+    if first["type"] == "extra_forbidden":
+        message = "unknown key"
+    if len(where) > 1 and where[0] == "tunnels":
+        tunnels = data["tunnels"]
+        entry = tunnels[where[1]] if isinstance(where[1], int) else None
+        name = entry.get("name") if isinstance(entry, dict) else None
+        label = f"tunnel {name or where[1]}"
+        where = [label, *where[2:]]
+    return ": ".join([*(str(part) for part in where), message])
+
+
 class TunnelDefinition(BaseModel):
     """Configuration for a single tunnel."""
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(description="Tunnel name")
     protocol: str = Field(description="Protocol (http/tcp)")
-    local_port: int = Field(description="Local port to expose")
-    subdomain: Optional[str] = Field(default=None)
-    hostname: Optional[str] = Field(default=None)
-    auth: Optional[str] = Field(default=None)
+    local_port: int = Field(ge=1, le=65535, description="Local port to expose")
+    subdomain: str | None = Field(default=None)
+    hostname: str | None = Field(default=None)
+    auth: str | None = Field(default=None)
     inspect: bool = Field(default=True)
 
     @field_validator("protocol")
@@ -40,6 +85,17 @@ class TunnelDefinition(BaseModel):
         if v not in ("http", "tcp"):
             raise ValueError(f"Unsupported protocol: {v}")
         return v
+
+    @model_validator(mode="after")
+    def validate_options(self) -> Self:
+        """Refuse a password without a user name, and two names at once."""
+        if self.auth is not None and ":" not in self.auth:
+            raise ValueError("'auth' must be user:password")
+        if self.hostname and self.subdomain:
+            raise ValueError(
+                "'hostname' and 'subdomain' are mutually exclusive"
+            )
+        return self
 
 
 class ClientConfig(BaseSettings):
@@ -51,15 +107,15 @@ class ClientConfig(BaseSettings):
         extra="ignore",
     )
 
-    server_addr: str = Field(
-        default="localhost:6400",
-        description="ReTunnel server address",
+    server_addr: str | None = Field(
+        default=None,
+        description="ReTunnel server address, wss://retunnel.net if unset",
     )
-    auth_token: Optional[str] = Field(
+    auth_token: str | None = Field(
         default=None,
         description="Authentication token",
     )
-    region: Optional[str] = Field(
+    region: str | None = Field(
         default=None,
         description="Preferred region",
     )
@@ -72,32 +128,44 @@ class ClientConfig(BaseSettings):
         description="Tunnel definitions",
     )
 
+    @field_validator("log_level")
+    def validate_log_level(cls, v: str) -> str:
+        """Accept the levels of the --log-level option, in any case."""
+        if v.upper() not in LOG_LEVELS:
+            raise ValueError("must be " + ", ".join(LOG_LEVELS))
+        return v.upper()
+
     @classmethod
     def from_yaml(cls, path: Path) -> ClientConfig:
         """Load configuration from YAML file."""
         with open(path) as f:
             data = yaml.safe_load(f)
-
-        # Support environment variable substitution
-        data = cls._substitute_env_vars(data)
-
-        return cls(**data)
+        data = {} if data is None else cls._substitute_env_vars(data)
+        if not isinstance(data, dict):
+            raise ConfigurationError(f"{path} must hold a mapping")
+        unknown = [str(k) for k in data if k not in cls.model_fields]
+        if unknown:
+            raise ConfigurationError(f"{path}: unknown key {unknown[0]!r}")
+        if data.get("tunnels") is None:
+            data.pop("tunnels", None)
+        try:
+            return cls(**data)
+        except ValidationError as exc:
+            raise ConfigurationError(
+                f"{path}: {_describe(exc, data)}"
+            ) from None
 
     @staticmethod
     def _substitute_env_vars(data: Any) -> Any:
-        """Recursively substitute environment variables."""
+        """Replace every ${NAME} in the strings of a loaded document."""
         if isinstance(data, str):
-            # Check for ${VAR_NAME} pattern
-            if data.startswith("${") and data.endswith("}"):
-                var_name = data[2:-1]
-                return os.environ.get(var_name, data)
-            return data
-        elif isinstance(data, dict):
+            return _REFERENCE.sub(_from_environment, data)
+        if isinstance(data, dict):
             return {
                 k: ClientConfig._substitute_env_vars(v)
                 for k, v in data.items()
             }
-        elif isinstance(data, list):
+        if isinstance(data, list):
             return [ClientConfig._substitute_env_vars(item) for item in data]
         return data
 

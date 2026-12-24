@@ -83,12 +83,7 @@ def _run(coro: Any) -> tuple[int, dict[str, Any]]:
     try:
         result: tuple[int, dict[str, Any]] = asyncio.run(coro)
         return result
-    except (
-        aiohttp.ClientError,
-        ssl.SSLError,
-        OSError,
-        asyncio.TimeoutError,
-    ) as exc:
+    except (TimeoutError, aiohttp.ClientError, ssl.SSLError, OSError) as exc:
         # Narrow on purpose: these are the reachable transport failures and
         # they are reported to the user. Anything else is a bug and must keep
         # its traceback rather than be reduced to one line.

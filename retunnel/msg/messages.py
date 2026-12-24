@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
-from typing import Any, Final, Union, cast
+from typing import Any, Final, TypeAlias, Union, cast
 
 import msgpack
-from typing_extensions import TypeAlias
 
 
 class StreamMode(str):
@@ -232,19 +231,19 @@ class Error:
     Type: str = field(default=MessageType.ERROR, init=False, repr=False)
 
 
-Message: TypeAlias = Union[
-    Auth,
-    TunnelCreate,
-    TunnelCreated,
-    StreamOpen,
-    StreamData,
-    StreamClose,
-    StreamReset,
-    StreamWindow,
-    Heartbeat,
-    HeartbeatAck,
-    Error,
-]
+Message: TypeAlias = (
+    Auth
+    | TunnelCreate
+    | TunnelCreated
+    | StreamOpen
+    | StreamData
+    | StreamClose
+    | StreamReset
+    | StreamWindow
+    | Heartbeat
+    | HeartbeatAck
+    | Error
+)
 
 MESSAGE_TYPES: dict[str, type] = {
     MessageType.AUTH: Auth,

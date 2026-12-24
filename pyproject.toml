@@ -4,48 +4,49 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retunnel"
-version = "3.5.0"
-description = "ReTunnel - Securely expose local servers to the internet"
-authors = [{name = "ReTunnel Team", email = "support@retunnel.com"}]
+version = "3.6.0"
+description = "Give a server on your own machine a public HTTPS address"
+authors = [{name = "RODMENA LIMITED"}]
 license = "MIT"
 readme = "README.md"
-keywords = ["tunnel", "ngrok", "localhost", "webhook", "http", "https", "tcp", "reverse-proxy"]
-requires-python = ">=3.9"
+keywords = ["tunnel", "localhost", "webhook", "https", "websocket", "reverse-proxy", "ngrok-alternative"]
+requires-python = ">=3.11"
 dependencies = [
     # Floors are the oldest releases with no known advisory (pip-audit, #93);
     # ceilings stop an untested major release breaking a pinned install.
-    # Python 3.9 has no fixed aiohttp or msgpack release (issuedb #113, #124).
-    "aiohttp>=3.14.4,<4; python_version >= '3.10'",
-    "aiohttp>=3.13.5,<3.14; python_version < '3.10'",
+    "aiohttp>=3.14.4,<4",
     "multidict>=6.0.0,<7",
     "yarl>=1.9.0,<2",
     # The control connection uses the asyncio client that became the default
     # in 14.0 (max_size/open_timeout/ssl keywords) (audit #47 D6).
     "websockets>=14.0,<17",
-    "msgpack>=1.2.3,<2; python_version >= '3.10'",
-    "msgpack>=1.1.2,<2; python_version < '3.10'",
+    "msgpack>=1.2.3,<2",
     "click>=8.1.8,<9",
     "pyyaml>=6.0.2,<7",
     "pydantic>=2.0.0,<3",
     "pydantic-settings>=2.0.0,<3",
-    "python-dotenv>=1.2.1,<2",
-    "typing-extensions>=4.0.0,<5",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Topic :: Software Development",
     "Topic :: System :: Networking",
     "Topic :: Internet :: WWW/HTTP",
     "Operating System :: OS Independent",
 ]
+
+[project.urls]
+Homepage = "https://retunnel.com"
+Documentation = "https://retunnel.com/docs/"
+Changelog = "https://retunnel.com/changelog/"
+Source = "https://github.com/rodmena-limited/retunnel-client"
 
 [project.optional-dependencies]
 dev = [
@@ -91,7 +92,7 @@ markers = [
 
 [tool.black]
 line-length = 79
-target-version = ["py39"]
+target-version = ["py311"]
 include = '\.pyi?$'
 extend-exclude = '''
 /(
@@ -142,7 +143,7 @@ extend-ignore = ["E203", "W503"]
 exclude = [".git", "__pycache__", "build", "dist", ".eggs", "*.egg"]
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.11"
 strict = true
 
 [[tool.mypy.overrides]]
@@ -150,11 +151,7 @@ module = "msgpack"
 ignore_missing_imports = true
 
 [tool.ruff]
-# This package is published to PyPI and must import on Python 3.9, so the
-# target version pins pyupgrade away from 3.10+ syntax. The bundled copy of the
-# shared protocol library is linted here (rather than in retunnel-server, which
-# targets 3.13) precisely because this is the strictest of the three copies.
-target-version = "py39"
+target-version = "py311"
 line-length = 79
 
 [tool.ruff.lint]
@@ -179,10 +176,12 @@ ignore = ["E501"]  # line length is black's job
 "retunnel/client/ws_stream.py" = ["BLE001"]
 "retunnel/client/tcp_stream.py" = ["BLE001"]
 "retunnel/core/exceptions.py" = ["BLE001"]
-# Pydantic v2 evaluates BaseModel annotations at runtime; `X | None` raises
-# TypeError on Python 3.9, which this package still supports. Keep Optional[]
-# in pydantic models even though pyupgrade prefers the 3.10+ syntax.
-"retunnel/core/config.py" = ["UP045"]
+# Expiry is a result here (False, StreamClosedError), not a TimeoutError.
+"retunnel/msg/budget.py" = ["ASYNC109"]
+"retunnel/msg/flow.py" = ["ASYNC109"]
+"tests/fake_server.py" = ["ASYNC109"]
+# A test reads small files under tmp_path; nothing else runs on its loop.
+"tests/test_obtain_token.py" = ["ASYNC240"]
 
 [dependency-groups]
 dev = [

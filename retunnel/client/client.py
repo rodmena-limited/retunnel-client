@@ -14,15 +14,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import platform
 import random
 import ssl
-from typing import Any
+from typing import Any, Self
 
 import websockets
 from websockets.protocol import State
 
+from retunnel import __version__
 from retunnel.core.exceptions import (
-    AuthenticationError,
     TerminalError,
     TunnelError,
 )
@@ -47,6 +48,7 @@ from retunnel.msg.messages import (
     serialize,
 )
 
+from .api_client import obtain_token
 from .handshake import (
     STREAM_MESSAGES,
     StreamMessage,
@@ -70,6 +72,8 @@ from .ws_stream import handle_ws_stream
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_SERVER = "wss://retunnel.net"
+USER_AGENT = f"retunnel/{__version__} Python/{platform.python_version()}"
 HANDSHAKE_TIMEOUT = 20.0
 # How long to wait for the peer's WebSocket close handshake on shutdown.
 CLOSE_TIMEOUT = 2.0
@@ -83,15 +87,18 @@ KEEPALIVE_PING_TIMEOUT = 20.0
 
 class ReTunnelClient:
     def __init__(
-        self, server_addr: str, auth_token: str, ssl_verify: bool = True
+        self,
+        server_addr: str | None = None,
+        auth_token: str | None = None,
+        ssl_verify: bool = True,
     ) -> None:
-        self.server_addr = server_addr or "wss://retunnel.net"
+        self.server_addr = server_addr or DEFAULT_SERVER
         if not self.server_addr.startswith("ws"):
             self.server_addr = f"wss://{self.server_addr}"
         if not self.server_addr.endswith("/api/v1/ws/tunnel"):
             self.server_addr = f"{self.server_addr}/api/v1/ws/tunnel"
 
-        self.auth_token = auth_token
+        self.auth_token = auth_token or ""
         self.ssl_verify = ssl_verify
         # Version-agnostic socket: websockets >= 11 exposes different protocol
         # classes across releases; guarded by _ws_open() at every access site.
@@ -128,44 +135,19 @@ class ReTunnelClient:
         self._configs.append(config)
         return len(self._configs) - 1
 
+    async def __aenter__(self) -> Self:
+        await self.connect()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.close()
+
     async def connect(self) -> None:
-        """Obtain a token (anonymous registration) if none is configured."""
-        if self.auth_token:
-            return
-
-        logger.info("No auth token found, registering anonymous user...")
-        from retunnel.client.config_manager import config_manager
-
-        from . import api_client as api
-
-        api_url = await config_manager.get_api_url()
-        if api.is_loopback_url(self.server_addr):
-            api_url = (
-                self.server_addr.replace("wss://", "https://")
-                .replace("ws://", "http://")
-                .split("/api/v1/")[0]
+        """Use the saved account, or register one, if no token was given."""
+        if not self.auth_token:
+            self.auth_token = await obtain_token(
+                self.server_addr, self.ssl_verify
             )
-
-        async with api.ReTunnelAPIClient(
-            api_url, ssl_verify=self.ssl_verify
-        ) as client_api:
-            try:
-                result = await client_api.register_user()
-            except Exception as e:
-                refusal = api.registration_refusal(e)
-                if refusal is not None:
-                    raise refusal from e
-                raise AuthenticationError(
-                    f"Failed to register anonymous user: {e}"
-                ) from e
-            token = result.get("auth_token")
-            if not token:
-                raise AuthenticationError(
-                    "No auth token in registration response"
-                )
-            self.auth_token = token
-            await config_manager.set_auth_token(token)
-            logger.info("Successfully registered and saved auth token.")
 
     async def start(self) -> list[Tunnel]:
         """Connect and create every registered tunnel; returns them once all
@@ -274,8 +256,8 @@ class ReTunnelClient:
         ctx.verify_mode = ssl.CERT_NONE
         return {"ssl": ctx}
 
-    async def _recv(self, timeout: float) -> Message:
-        raw = await asyncio.wait_for(self.ws.recv(), timeout=timeout)
+    async def _recv(self) -> Message:
+        raw = await self.ws.recv()
         if isinstance(raw, str):
             raw = raw.encode("utf-8")
         return deserialize(raw)
@@ -285,6 +267,7 @@ class ReTunnelClient:
             self.server_addr,
             max_size=MAX_FRAME_SIZE,
             compression=None,
+            user_agent_header=USER_AGENT,
             open_timeout=HANDSHAKE_TIMEOUT,
             # Declared explicitly rather than inherited (issuedb #65).
             # Client-side detection of a dead or PARTITIONED server does not
@@ -308,7 +291,8 @@ class ReTunnelClient:
         await self.ws.send(
             serialize(Auth(token=self.auth_token, version=PROTOCOL_VERSION))
         )
-        reply = await self._recv(HANDSHAKE_TIMEOUT)
+        async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+            reply = await self._recv()
         if isinstance(reply, Error):
             raise refusal(reply)
         if not isinstance(reply, HeartbeatAck):
@@ -319,9 +303,10 @@ class ReTunnelClient:
         for idx, cfg in enumerate(self._configs):
             create = create_request(cfg, self._tunnels.get(idx))
             await self.ws.send(serialize(create))
-            reply = await next_reply(
-                self._recv, self._send_raw, self._early, HANDSHAKE_TIMEOUT
-            )
+            async with asyncio.timeout(HANDSHAKE_TIMEOUT):
+                reply = await next_reply(
+                    self._recv, self._send_raw, self._early
+                )
             if isinstance(reply, Error):
                 raise refusal(reply)
             if not isinstance(reply, TunnelCreated):
@@ -355,8 +340,9 @@ class ReTunnelClient:
                 # Bounded: ws.close() waits for the peer's close handshake
                 # (10s by default in websockets), which made Ctrl-C take
                 # more than 8 seconds against an unresponsive server.
-                await asyncio.wait_for(ws.close(), timeout=CLOSE_TIMEOUT)
-            except (TimeoutError, asyncio.TimeoutError):
+                async with asyncio.timeout(CLOSE_TIMEOUT):
+                    await ws.close()
+            except TimeoutError:
                 logger.debug("control socket close timed out; abandoning it")
             except Exception:
                 logger.debug("closing control socket failed", exc_info=True)
@@ -397,11 +383,11 @@ class ReTunnelClient:
         else:
             self._on_frame(msg)
 
-    def _config_for(self, tunnel_id: str) -> TunnelConfig:
+    def _config_for(self, tunnel_id: str) -> TunnelConfig | None:
         for t in self._tunnels.values():
             if tunnel_id in (t.tunnel_id, t.subdomain, t.path):
                 return t.config
-        return self._configs[0]
+        return self._configs[0] if len(self._configs) == 1 else None
 
     def _local_for(self, port: int) -> LocalProxy:
         local = self._locals.get(port)
@@ -416,6 +402,11 @@ class ReTunnelClient:
             msg.mode,
             msg.path,
         )
+        cfg = self._config_for(msg.tunnel_id)
+        if cfg is None:
+            logger.error("request for an unknown tunnel %r", msg.tunnel_id)
+            self._reset_later(msg.stream_id, "unknown tunnel")
+            return
         state = StreamState(
             msg.stream_id,
             self._send_raw if self.protocol_version >= 3 else None,
@@ -427,7 +418,6 @@ class ReTunnelClient:
             self.protocol_version >= 2,
             state.credit,
         )
-        cfg = self._config_for(msg.tunnel_id)
         if msg.mode == "ws":
             coro = handle_ws_stream(
                 msg, state, sender, self._local_for(cfg.local_port), cfg.auth
@@ -479,15 +469,13 @@ class ReTunnelClient:
             self._streams.pop(msg.stream_id, None)
             if state.task is not None:
                 state.task.cancel()
-            task = asyncio.ensure_future(
-                self._send_raw(
-                    serialize(
-                        StreamReset(msg.stream_id, reason="buffer overflow")
-                    )
-                )
-            )
-            self._bg.add(task)
-            task.add_done_callback(self._bg.discard)
+            self._reset_later(msg.stream_id, "buffer overflow")
+
+    def _reset_later(self, stream_id: int, reason: str) -> None:
+        reset = serialize(StreamReset(stream_id, reason=reason))
+        task = asyncio.ensure_future(self._send_raw(reset))
+        self._bg.add(task)
+        task.add_done_callback(self._bg.discard)
 
 
 __all__ = ["ReTunnelClient", "Tunnel", "TunnelConfig"]

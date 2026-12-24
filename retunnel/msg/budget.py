@@ -92,12 +92,10 @@ class InboundBudget:
         if self._capacity.is_set():
             return True
         try:
-            if timeout is None:
+            async with asyncio.timeout(timeout):
                 await self._capacity.wait()
-            else:
-                await asyncio.wait_for(self._capacity.wait(), timeout=timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     def stalled_streams(self, now: float | None = None) -> list[int]:

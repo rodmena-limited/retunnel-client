@@ -14,6 +14,7 @@ from retunnel.core.config import (
     TunnelDefinition,
     get_config_dir,
 )
+from retunnel.core.exceptions import ConfigurationError
 
 
 class TestGetConfigDir:
@@ -58,7 +59,6 @@ class TestTunnelDefinition:
             name="api",
             protocol="tcp",
             local_port=3000,
-            subdomain="myapi",
             hostname="api.example.com",
             auth="user:pass",
             inspect=False,
@@ -66,7 +66,6 @@ class TestTunnelDefinition:
         assert tunnel.name == "api"
         assert tunnel.protocol == "tcp"
         assert tunnel.local_port == 3000
-        assert tunnel.subdomain == "myapi"
         assert tunnel.hostname == "api.example.com"
         assert tunnel.auth == "user:pass"
         assert tunnel.inspect is False
@@ -103,7 +102,7 @@ class TestClientConfig:
     def test_default_config(self) -> None:
         """Test default configuration values."""
         config = ClientConfig()
-        assert config.server_addr == "localhost:6400"
+        assert config.server_addr is None
         assert config.auth_token is None
         assert config.region is None
         assert config.log_level == "INFO"
@@ -204,9 +203,8 @@ tunnels:
             result = ClientConfig._substitute_env_vars("${MY_VAR}")
             assert result == "my-value"
 
-        # Test with non-existing env var (returns original)
-        result = ClientConfig._substitute_env_vars("${NON_EXISTING}")
-        assert result == "${NON_EXISTING}"
+        with pytest.raises(ConfigurationError, match="NON_EXISTING"):
+            ClientConfig._substitute_env_vars("${NON_EXISTING}")
 
         # Test normal string (no substitution)
         result = ClientConfig._substitute_env_vars("normal string")
@@ -318,7 +316,7 @@ tunnels:
         non_existing = tmp_path / "non_existing.json"
         config = ClientConfig.load(non_existing)
 
-        assert config.server_addr == "localhost:6400"
+        assert config.server_addr is None
         assert config.auth_token is None
         assert config.tunnels == []
 
