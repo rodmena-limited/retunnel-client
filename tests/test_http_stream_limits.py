@@ -7,10 +7,15 @@ from __future__ import annotations
 import asyncio
 from typing import Any, cast
 
+import msgpack
 import pytest
 
 from retunnel.client import http_stream
-from retunnel.client.http_stream import BodyBudget, handle_http_stream
+from retunnel.client.http_stream import (
+    BodiesFull,
+    BodyBudget,
+    handle_http_stream,
+)
 from retunnel.client.streams import Sender, StreamState
 from retunnel.local_proxy import (
     LOCAL_CONNECT_TIMEOUT,
@@ -99,9 +104,11 @@ async def test_body_budget_refuses_past_the_cap_and_is_released(
         ),
         5,
     )
-    assert sender.events and sender.events[0][0] == "reset"
-    assert "memory cap" in sender.events[0][1]
-    assert BodyBudget.in_use == 0
+    assert [e[0] for e in sender.events] == ["message", "chunk", "close"]
+    meta = msgpack.unpackb(sender.events[0][1])
+    assert meta["status"] == 503
+    assert ["Retry-After", "1"] in meta["headers"]
+    assert (BodyBudget.in_use, BodyBudget.by_visitor) == (0, {})
 
 
 def test_budget_take_release_round_trip(
@@ -109,14 +116,35 @@ def test_budget_take_release_round_trip(
 ) -> None:
     monkeypatch.setattr(http_stream, "MAX_BUFFERED_BODIES", 10)
     monkeypatch.setattr(BodyBudget, "in_use", 0)
-    a, b = BodyBudget(), BodyBudget()
-    a.take(6)
-    with pytest.raises(ValueError):
-        b.take(6)
+    a, b, c = (BodyBudget(v) for v in ("one", "two", "three"))
+    a.take(5)
+    b.take(4)
+    with pytest.raises(BodiesFull):
+        c.take(2)
     a.release()
-    b.take(6)
+    c.take(2)
     b.release()
-    assert BodyBudget.in_use == 0
+    c.release()
+    assert (BodyBudget.in_use, BodyBudget.by_visitor) == (0, {})
+
+
+def test_one_visitor_gets_half_and_leaves_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(http_stream, "MAX_BUFFERED_PER_VISITOR", 5)
+    monkeypatch.setattr(BodyBudget, "in_use", 0)
+    first, second = BodyBudget("one"), BodyBudget("one")
+    first.take(4)
+    second.take(1)
+    with pytest.raises(BodiesFull):
+        second.take(1)
+    other = BodyBudget("two")
+    other.take(5)
+    first.release()
+    second.take(4)
+    second.release()
+    other.release()
+    assert (BodyBudget.in_use, BodyBudget.by_visitor) == (0, {})
 
 
 @pytest.mark.asyncio

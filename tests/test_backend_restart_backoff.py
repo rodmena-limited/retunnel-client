@@ -108,9 +108,13 @@ async def test_supervisor_retries_fast_after_edge_502(
     waits: list[float] = []
 
     def grown(
-        delay: float, exc: BaseException | None, r: float, down: float
+        delay: float,
+        exc: BaseException | None,
+        r: float,
+        down: float,
+        up: float,
     ) -> tuple[float, float]:
-        wait, following = real(refusals.MAX_BACKOFF, exc, r, down)
+        wait, following = real(refusals.MAX_BACKOFF, exc, r, down, up)
         waits.append(wait)
         return 0.01, following
 

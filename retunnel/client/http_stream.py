@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import msgpack
 
@@ -28,25 +28,46 @@ logger = logging.getLogger(__name__)
 # Largest request body accepted from the server (matches the server's cap).
 MAX_REQUEST_BODY = 10 * 1024 * 1024
 # All request bodies buffered at once in this process (#93): 256 concurrent
-# streams x 10 MiB would otherwise let the public exhaust a small client.
+# streams x 10 MiB would otherwise let the public exhaust a small client. One
+# address gets half, as it gets half of a tunnel's streams (#97, #130).
 MAX_BUFFERED_BODIES = 64 * 1024 * 1024
+MAX_BUFFERED_PER_VISITOR = MAX_BUFFERED_BODIES // 2
+
+
+class BodiesFull(Exception):
+    """The client holds as many request bodies as it may."""
 
 
 class BodyBudget:
     in_use = 0
+    by_visitor: ClassVar[dict[str, int]] = {}
 
-    def __init__(self) -> None:
+    def __init__(self, visitor: str = "") -> None:
+        self.visitor = visitor
         self.held = 0
 
     def take(self, n: int) -> None:
-        if BodyBudget.in_use + n > MAX_BUFFERED_BODIES:
-            raise ValueError("client busy: request bodies at their memory cap")
+        mine = BodyBudget.by_visitor.get(self.visitor, 0) + n
+        if (
+            mine > MAX_BUFFERED_PER_VISITOR
+            or BodyBudget.in_use + n > MAX_BUFFERED_BODIES
+        ):
+            raise BodiesFull
+        BodyBudget.by_visitor[self.visitor] = mine
         BodyBudget.in_use += n
         self.held += n
 
     def release(self) -> None:
         BodyBudget.in_use -= self.held
+        left = BodyBudget.by_visitor.pop(self.visitor, 0) - self.held
+        if left > 0:
+            BodyBudget.by_visitor[self.visitor] = left
         self.held = 0
+
+
+def _visitor(headers: list[tuple[str, str]]) -> str:
+    """The caller's address, which the server puts in X-Real-IP."""
+    return next((v for k, v in headers if k.lower() == "x-real-ip"), "")
 
 
 async def _collect_body(
@@ -122,6 +143,24 @@ def _meta(status: int, headers: list[tuple[str, str]]) -> bytes:
     )
 
 
+async def _answer(
+    sender: Sender, status: int, text: bytes, headers: list[tuple[str, str]]
+) -> None:
+    """An answer from this client. The local app is not contacted."""
+    await sender.message(
+        _meta(
+            status,
+            [
+                *headers,
+                ("Content-Type", "text/plain; charset=utf-8"),
+                ("Content-Length", str(len(text))),
+            ],
+        )
+    )
+    await sender.chunk(text)
+    await sender.close()
+
+
 async def handle_http_stream(
     msg: StreamOpen,
     state: StreamState,
@@ -134,24 +173,26 @@ async def handle_http_stream(
 
     if auth and not basic_auth_ok(headers, auth):
         # -a user:pass: answer 401 here; the local app is never contacted.
-        await sender.message(
-            _meta(
-                401,
-                [
-                    ("WWW-Authenticate", 'Basic realm="retunnel"'),
-                    ("Content-Type", "text/plain; charset=utf-8"),
-                    ("Content-Length", "12"),
-                ],
-            )
+        await _answer(
+            sender,
+            401,
+            b"Unauthorized",
+            [("WWW-Authenticate", 'Basic realm="retunnel"')],
         )
-        await sender.chunk(b"Unauthorized")
-        await sender.close()
         return
 
-    budget = BodyBudget()
+    budget = BodyBudget(_visitor(headers))
     try:
         try:
             body = await _collect_body(msg, state, budget)
+        except BodiesFull:
+            await _answer(
+                sender,
+                503,
+                b"Too many uploads at once",
+                [("Retry-After", "1")],
+            )
+            return
         except ValueError as e:
             await sender.reset(str(e))
             return

@@ -23,6 +23,8 @@ MAX_BACKOFF = 60.0
 FAST_BACKOFF = 10.0
 NETWORK_BACKOFF = 5.0
 NETWORK_FAST_FOR = 600.0
+SETTLED_AFTER = 30.0
+FIRST_RETRY = 0.5
 SERVICE_RESTART = 1012
 BACKEND_DOWN_STATUSES = frozenset({502, 503, 504})
 RETRY_BUDGET = 6
@@ -112,7 +114,15 @@ def schedule(
     exc: BaseException | None,
     unit_random: float,
     down_for: float = 0.0,
+    was_up_for: float = 0.0,
 ) -> tuple[float, float]:
+    """The wait before the next attempt and the delay to pass in after it.
+
+    `was_up_for` is how long the connection that was just lost had worked,
+    0 if the last attempt did not connect.
+    """
+    if was_up_for >= SETTLED_AFTER:
+        return FIRST_RETRY * unit_random, delay
     cap = MAX_BACKOFF
     if backend_restarting(exc):
         cap = FAST_BACKOFF

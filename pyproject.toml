@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retunnel"
-version = "3.6.0"
+version = "3.6.1"
 description = "Give a server on your own machine a public HTTPS address"
 authors = [{name = "RODMENA LIMITED"}]
 license = "MIT"
@@ -19,7 +19,7 @@ dependencies = [
     "yarl>=1.9.0,<2",
     # The control connection uses the asyncio client that became the default
     # in 14.0 (max_size/open_timeout/ssl keywords) (audit #47 D6).
-    "websockets>=14.0,<17",
+    "websockets>=14.0,<18",
     "msgpack>=1.2.3,<2",
     "click>=8.1.8,<9",
     "pyyaml>=6.0.2,<7",

@@ -38,7 +38,7 @@ async def _close_frame(code: int | None, reason: str | None) -> bytes:
     server = await asyncio.start_server(app, "127.0.0.1", 0)
     local = LocalProxy(server.sockets[0].getsockname()[1])
     try:
-        await _close_local(await local.open_ws("/", [], []), code, reason)
+        await _close_local((await local.open_ws("/", [], []))[0], code, reason)
         return await asyncio.wait_for(got, 5)
     finally:
         await local.close()

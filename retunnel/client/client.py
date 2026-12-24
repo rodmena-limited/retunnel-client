@@ -197,9 +197,11 @@ class ReTunnelClient:
         try:
             while self._running:
                 last: BaseException | None = None
+                up_since: float | None = None
                 try:
                     await self._handshake()
                     delay, attempts, lost_at = 1.0, 0, None
+                    up_since = loop.time()
                     self._ready.set()
                     self._wakeup.set()
                     try:
@@ -239,9 +241,14 @@ class ReTunnelClient:
                     self._wakeup.set()
                 if not self._running:
                     break
-                lost_at = lost_at if lost_at is not None else loop.time()
+                now = loop.time()
+                lost_at = lost_at if lost_at is not None else now
                 wait, delay = schedule(
-                    delay, last, random.random(), loop.time() - lost_at
+                    delay,
+                    last,
+                    random.random(),
+                    now - lost_at,
+                    now - up_since if up_since is not None else 0.0,
                 )
                 logger.info("Reconnecting in %.1fs", wait)
                 await asyncio.sleep(wait)

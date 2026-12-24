@@ -9,6 +9,8 @@ public Host header passed through on both HTTP and WebSocket upgrades.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
+from typing import Any
 
 import aiohttp
 from multidict import CIMultiDict
@@ -36,6 +38,7 @@ LOCAL_HOSTS = ("127.0.0.1", "::1")
 LOCAL_POOL_LIMIT = MAX_STREAMS_PER_CLIENT
 LOCAL_CONNECT_TIMEOUT = 30.0
 LOCAL_HEADER_LIMIT = 64 * 1024
+LOCAL_KEEPALIVE = 1.5
 # The name used in logs and messages.
 LOCAL_HOST = "localhost"
 
@@ -45,18 +48,45 @@ def _authority(host: str, port: int) -> str:
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
+def wire_pairs(raw: tuple[tuple[bytes, bytes], ...]) -> list[tuple[str, str]]:
+    """Header bytes as the protocol carries them: one character per byte.
+    Order and duplicates are kept."""
+    return [(k.decode("latin-1"), v.decode("latin-1")) for k, v in raw]
+
+
+def for_aiohttp(text: str) -> str:
+    """aiohttp writes a string as UTF-8. This returns the string for which that
+    gives the bytes in `text`. Bytes that are not UTF-8 go out as UTF-8."""
+    if text.isascii():
+        return text
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return text
+
+
+def _outgoing(headers: list[tuple[str, str]]) -> CIMultiDict[str]:
+    return CIMultiDict((k, for_aiohttp(v)) for k, v in headers)
+
+
+_upgrade_headers: ContextVar[tuple[tuple[bytes, bytes], ...]] = ContextVar(
+    "upgrade_headers", default=()
+)
+
+
+async def _keep_upgrade_headers(
+    _session: aiohttp.ClientSession,
+    _context: Any,
+    params: aiohttp.TraceRequestEndParams,
+) -> None:
+    _upgrade_headers.set(params.response.raw_headers)
+
+
 class LocalProxyResponse:
     def __init__(self, resp: aiohttp.ClientResponse) -> None:
         self._resp = resp
         self.status_code = resp.status
-        # Ordered, duplicates preserved (three Set-Cookie lines stay three).
-        self.header_pairs: list[tuple[str, str]] = [
-            (
-                k.decode("utf-8", "surrogateescape"),
-                v.decode("utf-8", "surrogateescape"),
-            )
-            for k, v in resp.raw_headers
-        ]
+        self.header_pairs = wire_pairs(resp.raw_headers)
 
     async def iter_chunks(self) -> AsyncIterator[bytes]:
         async for chunk in self._resp.content.iter_any():
@@ -78,12 +108,16 @@ class LocalProxy:
         self._host: str | None = None
 
     @staticmethod
-    def _new_session() -> aiohttp.ClientSession:
+    def _new_session(*traces: aiohttp.TraceConfig) -> aiohttp.ClientSession:
         return aiohttp.ClientSession(
             auto_decompress=False,
+            cookie_jar=aiohttp.DummyCookieJar(),
+            trace_configs=list(traces),
             max_line_size=LOCAL_HEADER_LIMIT,
             max_field_size=LOCAL_HEADER_LIMIT,
-            connector=aiohttp.TCPConnector(limit=LOCAL_POOL_LIMIT),
+            connector=aiohttp.TCPConnector(
+                limit=LOCAL_POOL_LIMIT, keepalive_timeout=LOCAL_KEEPALIVE
+            ),
             # No overall deadline: the server's idle timeout governs
             # long-lived responses (SSE, slow origins). `connect` bounds the
             # wait for a pool slot plus the TCP connect (#93).
@@ -99,7 +133,9 @@ class LocalProxy:
 
     def _get_ws_session(self) -> aiohttp.ClientSession:
         if self._ws_session is None or self._ws_session.closed:
-            self._ws_session = self._new_session()
+            trace = aiohttp.TraceConfig()
+            trace.on_request_end.append(_keep_upgrade_headers)
+            self._ws_session = self._new_session(trace)
         return self._ws_session
 
     def hosts(self) -> tuple[str, ...]:
@@ -127,7 +163,7 @@ class LocalProxy:
                 resp = await self._get_session().request(
                     method,
                     self.url(target, host=host),
-                    headers=CIMultiDict(headers),
+                    headers=_outgoing(headers),
                     data=body if body else None,
                     allow_redirects=False,
                     skip_auto_headers=_SKIP_AUTO,
@@ -144,15 +180,16 @@ class LocalProxy:
         target: str,
         headers: list[tuple[str, str]],
         subprotocols: list[str],
-    ) -> aiohttp.ClientWebSocketResponse:
-        """Upgrade to the local app. Raises aiohttp.WSServerHandshakeError
-        (with .status and .headers) when the app refuses the upgrade."""
+    ) -> tuple[aiohttp.ClientWebSocketResponse, list[tuple[str, str]]]:
+        """Upgrade to the local app; returns the socket and the headers of the
+        app's answer. Raises aiohttp.WSServerHandshakeError (with .status and
+        .headers) when the app refuses the upgrade."""
         last: Exception | None = None
         for host in self.hosts():
             try:
                 ws = await self._get_ws_session().ws_connect(
                     self.url(target, "ws", host=host),
-                    headers=CIMultiDict(headers),
+                    headers=_outgoing(headers),
                     protocols=subprotocols,
                     autoping=True,
                     max_msg_size=0,
@@ -162,7 +199,7 @@ class LocalProxy:
                 last = e
                 continue
             self._host = host
-            return ws
+            return ws, wire_pairs(_upgrade_headers.get())
         raise last if last is not None else RuntimeError("no loopback address")
 
     async def close(self) -> None:

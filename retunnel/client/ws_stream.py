@@ -45,6 +45,17 @@ def _meta(status: int, **extra: object) -> bytes:
     return bytes(msgpack.packb({"status": status, **extra}, use_bin_type=True))
 
 
+def _refusal_headers(e: aiohttp.WSServerHandshakeError) -> list[list[str]]:
+    """aiohttp decodes these as UTF-8; the protocol has a character per byte."""
+    return [
+        [
+            part.encode("utf-8", "surrogateescape").decode("latin-1")
+            for part in pair
+        ]
+        for pair in (e.headers or {}).items()
+    ]
+
+
 async def _pump_local_to_server(
     ws: aiohttp.ClientWebSocketResponse, sender: Sender
 ) -> tuple[int | None, str | None]:
@@ -128,7 +139,7 @@ async def handle_ws_stream(
         (k, v) for k, v in headers if k.lower() != "sec-websocket-protocol"
     ]
     try:
-        ws = await local.open_ws(msg.path, clean, subprotocols)
+        ws, answered = await local.open_ws(msg.path, clean, subprotocols)
     except aiohttp.WSServerHandshakeError as e:
         logger.info("local WS upgrade %s refused: HTTP %s", msg.path, e.status)
         if sender.v2:
@@ -136,7 +147,7 @@ async def handle_ws_stream(
                 _meta(
                     e.status,
                     reason=e.message,
-                    headers=[[k, v] for k, v in (e.headers or {}).items()],
+                    headers=_refusal_headers(e),
                 )
             )
             await sender.close()
@@ -156,7 +167,13 @@ async def handle_ws_stream(
     t_server = asyncio.ensure_future(_pump_server_to_local(state, ws))
     try:
         if sender.v2:
-            await sender.message(_meta(101, subprotocol=ws.protocol))
+            await sender.message(
+                _meta(
+                    101,
+                    subprotocol=ws.protocol,
+                    headers=[[k, v] for k, v in answered],
+                )
+            )
         done, _ = await asyncio.wait(
             [t_local, t_server], return_when=asyncio.FIRST_COMPLETED
         )

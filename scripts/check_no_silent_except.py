@@ -42,7 +42,10 @@ def _records_something(handler: ast.ExceptHandler) -> bool:
             return True
         if isinstance(node, ast.Call):
             # any *.exception(...) call, e.g. logger.exception / log.exception
-            if isinstance(node.func, ast.Attribute) and node.func.attr == "exception":
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "exception"
+            ):
                 return True
             # any log call carrying a traceback
             if any(kw.arg == "exc_info" for kw in node.keywords):
@@ -60,7 +63,10 @@ def _is_broad(handler: ast.ExceptHandler) -> bool:
     for c in candidates:
         if isinstance(c, ast.Name) and c.id in ("Exception", "BaseException"):
             return True
-        if isinstance(c, ast.Attribute) and c.attr in ("Exception", "BaseException"):
+        if isinstance(c, ast.Attribute) and c.attr in (
+            "Exception",
+            "BaseException",
+        ):
             return True
     return False
 
@@ -95,7 +101,9 @@ def check(path: str) -> list[str]:
             continue
         if _records_something(node) or not _is_inert(node):
             continue
-        window = "\n".join(lines[node.lineno - 1 : node.end_lineno or node.lineno])
+        window = "\n".join(
+            lines[node.lineno - 1 : node.end_lineno or node.lineno]
+        )
         if ALLOW_MARKER in window:
             continue
         problems.append(

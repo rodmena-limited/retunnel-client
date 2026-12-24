@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.6.1 (2026-12-24)
+
+- **Header values keep their bytes.** An app that sent a Latin-1 character in a
+  header, as Node does with `filename="größe.pdf"`, made the whole response a
+  502. UTF-8 values arrived damaged in both directions. The client now passes
+  the bytes on as they are. Only a visitor's header that is not UTF-8 changes:
+  your app receives it as UTF-8.
+- **A POST no longer fails when your app closes an idle connection.** The client
+  kept connections to your app open longer than many servers do. If your app
+  closed one while a request was on its way, the visitor got a 502. The client
+  now stops using a connection after 1.5 seconds without a request.
+- **A cookie that your app sets on a WebSocket upgrade reaches the visitor**,
+  with the other headers of that answer.
+- **Slow uploads of one visitor leave room for the others.** One address could
+  fill the 64 MiB that the client keeps for unfinished uploads, and the uploads
+  of other visitors got a 502. One address now gets half, and the answer above it is 503.
+- After a lost connection the client tries again within half a second, if the
+  connection had worked for at least 30 seconds. Before, it waited up to 1.5
+  seconds.
+- It works with `websockets` 17.
+
 ## 3.6.0 (2026-12-24)
 
 - **Python 3.11 is the oldest supported version.** Python 3.9 and 3.10 no
