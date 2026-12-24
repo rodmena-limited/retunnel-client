@@ -10,6 +10,11 @@
   `~/.retunnel.conf`. It now uses the saved token. The command line was not
   affected.
 - `ReTunnelClient()` needs no arguments and works with `async with`.
+- **Your WebSocket app no longer receives a close code it must not get.** When a
+  visitor closed a WebSocket without a code, which is what `socket.close()` does
+  in a browser, the client passed the reserved code 1005 to your app. A Node
+  server on the `ws` package without an `error` handler exited on it. Your app
+  now gets 1000, and 1001 when the visitor's connection dropped.
 - **`retunnel start` refuses a file it does not fully understand.** An unknown
   key was ignored, so a tunnel with `basic_auth:` in place of `auth:` was open
   to everyone. The client now names the key and exits with code 2. The message

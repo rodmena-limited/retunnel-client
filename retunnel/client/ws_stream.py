@@ -16,7 +16,11 @@ import aiohttp
 import msgpack
 
 from retunnel.msg.flow import StreamClosedError
-from retunnel.msg.messages import StreamOpen
+from retunnel.msg.messages import (
+    StreamOpen,
+    ws_close_code,
+    ws_close_reason,
+)
 
 from .streams import Sender, StreamState, basic_auth_ok, open_headers
 
@@ -82,14 +86,17 @@ async def _pump_server_to_local(
 
 
 async def _close_local(
-    ws: aiohttp.ClientWebSocketResponse, code: int, reason: str
+    ws: aiohttp.ClientWebSocketResponse, code: int | None, reason: str | None
 ) -> None:
     """Close the local socket within LOCAL_CLOSE_WAIT in total. aiohttp's own
     limit restarts with each message, so an app that only sends would never
     be let go (#124)."""
     try:
         async with asyncio.timeout(LOCAL_CLOSE_WAIT):
-            await ws.close(code=code, message=reason.encode())
+            await ws.close(
+                code=ws_close_code(code),
+                message=ws_close_reason(reason).encode(),
+            )
     except TimeoutError:
         logger.debug("the local app did not answer the close; dropped it")
 
@@ -181,7 +188,7 @@ async def handle_ws_stream(
         await asyncio.gather(t_local, t_server, return_exceptions=True)
         if server_close is not None:
             code, reason = server_close
-            await _close_local(ws, code or 1000, reason or "")
+            await _close_local(ws, code, reason)
         else:
             await _close_local(ws, 1000, "")
 

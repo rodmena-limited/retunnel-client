@@ -183,6 +183,28 @@ class StreamData:
     Type: str = field(default=MessageType.STREAM_DATA, init=False, repr=False)
 
 
+CLOSE_REASON_LIMIT = 123
+
+
+def ws_close_code(code: int | None) -> int:
+    """The code to put in a WebSocket close frame for `code`.
+
+    1005 and 1006 report that no code or no close frame arrived. RFC 6455
+    section 7.4.1 forbids sending them, and Node's `ws` raises on them (#129).
+    """
+    if code is None or code == 1005:
+        return 1000
+    if 1000 <= code <= 1003 or 1007 <= code <= 1014 or 3000 <= code <= 4999:
+        return int(code)
+    return 1001
+
+
+def ws_close_reason(reason: str | None) -> str:
+    """`reason` cut to what a close frame can carry, on a character boundary."""
+    raw = (reason or "").encode("utf-8", "replace")[:CLOSE_REASON_LIMIT]
+    return raw.decode("utf-8", "ignore")
+
+
 @dataclass
 class StreamClose:
     stream_id: int
